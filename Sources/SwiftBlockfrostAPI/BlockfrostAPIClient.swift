@@ -4,7 +4,7 @@ import OpenAPIURLSession
 import HTTPTypes
 
 /// The network to use.
-public enum Network {
+public enum Network: Sendable {
     case mainnet
     case preprod
     case preview
@@ -26,7 +26,7 @@ extension HTTPField.Name {
 }
 
 /// A client middleware that injects a value into the `Authorization` header field of the request.
-package struct AuthenticationMiddleware {
+package struct AuthenticationMiddleware: Sendable {
 
     /// The value for the `Authorization` header field.
     private let projectId: String
@@ -51,7 +51,7 @@ extension AuthenticationMiddleware: ClientMiddleware {
     }
 }
 
-public struct Blockfrost {
+public struct Blockfrost: Sendable {
     public let client: Client
     public let network: Network
     public let projectId: String
