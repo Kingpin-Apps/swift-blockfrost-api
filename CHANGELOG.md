@@ -1,3 +1,10 @@
+## 0.2.0 (2026-05-09)
+
+### Feat
+
+- add Midnight support
+- add Sendable conformance
+
 ## 0.1.5 (2025-09-25)
 
 ### Fix
