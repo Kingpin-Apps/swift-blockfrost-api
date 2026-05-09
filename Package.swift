@@ -12,19 +12,21 @@ let package = Package(
       .tvOS(.v14),
     ],
     products: [
-        // Products define the executables and libraries a package produces, making them visible to other packages.
         .library(
             name: "SwiftBlockfrostAPI",
             targets: ["SwiftBlockfrostAPI"]),
+        .library(
+            name: "SwiftBlockfrostMidnight",
+            targets: ["SwiftBlockfrostMidnight"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-openapi-generator", from: "1.7.1"),
         .package(url: "https://github.com/apple/swift-openapi-runtime", from: "1.8.1"),
         .package(url: "https://github.com/apple/swift-openapi-urlsession", from: "1.0.2"),
+        .package(url: "https://github.com/apple/swift-nio", from: "2.65.0"),
+        .package(url: "https://github.com/apple/swift-nio-ssl", from: "2.27.0"),
     ],
     targets: [
-        // Targets are the basic building blocks of a package, defining a module or a test suite.
-        // Targets can depend on other targets in this package and products from dependencies.
         .target(
             name: "SwiftBlockfrostAPI",
             dependencies: [
@@ -35,9 +37,23 @@ let package = Package(
                 .plugin(name: "OpenAPIGenerator", package: "swift-openapi-generator"),
             ]
         ),
+        .target(
+            name: "SwiftBlockfrostMidnight",
+            dependencies: [
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOWebSocket", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
+            ]
+        ),
         .testTarget(
             name: "SwiftBlockfrostAPITests",
             dependencies: ["SwiftBlockfrostAPI"]
+        ),
+        .testTarget(
+            name: "SwiftBlockfrostMidnightTests",
+            dependencies: ["SwiftBlockfrostMidnight"]
         ),
     ]
 )

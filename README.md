@@ -1,20 +1,288 @@
 ![GitHub Workflow Status](https://github.com/Kingpin-Apps/swift-blockfrost-api/actions/workflows/swift.yml/badge.svg)
 
-# SwiftBlockfrostAPI - OpenAPI generated client for Blockfrost.io
+# SwiftBlockfrostAPI
 
-SwiftBlockfrostAPI is a Swift implementation of the OpenAPI client for Blockfrost.io and is generated using [Swift OpenAPI Generator](https://github.com/apple/swift-openapi-generator).
+Swift clients for the [Blockfrost.io](https://blockfrost.io) APIs:
+
+- **`SwiftBlockfrostAPI`** — typed REST client for the **Cardano** API,
+  generated from the official OpenAPI spec via
+  [Swift OpenAPI Generator](https://github.com/apple/swift-openapi-generator).
+- **`SwiftBlockfrostMidnight`** — GraphQL client for the **Midnight**
+  Indexer (queries, mutations, subscriptions). HTTP via `URLSession`,
+  WebSocket via [`swift-nio`](https://github.com/apple/swift-nio).
+
+Both ship from this single package. Add only the products you need.
+
+- Type-safe requests and responses
+- Native Swift Concurrency (`async`/`await`) and `Sendable` conformance
+- Mainnet, preprod, and preview network support, plus custom base URLs
+- Project ID configuration via initializer or environment variable
+- Pluggable transports for testing (mock or custom `URLSession` / WebSocket)
+
+## Requirements
+
+| Platform | Minimum version |
+| -------- | --------------- |
+| iOS      | 14.0            |
+| macOS    | 13.0            |
+| watchOS  | 7.0             |
+| tvOS     | 14.0            |
+
+- Swift 6.0+
+- Xcode 16+
+
+## Installation
+
+### Swift Package Manager (Xcode)
+
+In Xcode, choose **File ▸ Add Package Dependencies…** and enter:
+
+```
+https://github.com/Kingpin-Apps/swift-blockfrost-api.git
+```
+
+### Swift Package Manager (`Package.swift`)
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/Kingpin-Apps/swift-blockfrost-api.git", from: "0.1.5"),
+],
+targets: [
+    .target(
+        name: "YourTarget",
+        dependencies: [
+            // Cardano REST client
+            .product(name: "SwiftBlockfrostAPI", package: "swift-blockfrost-api"),
+            // Optional — Midnight GraphQL client (only if you need it)
+            .product(name: "SwiftBlockfrostMidnight", package: "swift-blockfrost-api"),
+        ]
+    ),
+]
+```
+
+Then `import SwiftBlockfrostAPI` (and/or `import SwiftBlockfrostMidnight`) in
+your source files. The Cardano product has no extra dependencies; the
+Midnight product pulls in `swift-nio` and `swift-nio-ssl` for its WebSocket
+subscription transport.
+
+## Getting a Project ID
+
+Create a free account at [blockfrost.io](https://blockfrost.io) and generate a project ID for the network you want to target (mainnet, preprod, or preview). Make sure the project's network matches the `Network` value you pass to `Blockfrost`.
 
 ## Usage
-To add SwiftBlockfrostAPI as dependency to your Xcode project, select `File` > `Swift Packages` > `Add Package Dependency`, enter its repository URL: `https://github.com/Kingpin-Apps/swift-blockfrost-api.git` and import `SwiftBlockfrostAPI`. Build project to generate the module.
 
-Then, to use it in your source code, add:
+### Creating a client
+
+Pass the project ID directly:
 
 ```swift
 import SwiftBlockfrostAPI
 
-let api = Blockfrost(network: .mainnet, projectId: "project_id")
-
-let data = try await api.client.getHealth()
-let result = try data.ok
-print(try result.body.json.isHealthy)
+let api = try Blockfrost(
+    network: .mainnet,
+    projectId: "mainnet_xxxxxxxxxxxxxxxxxxxx"
+)
 ```
+
+Or load it from an environment variable (defaults to `BLOCKFROST_API_KEY`):
+
+```swift
+let api = try Blockfrost(network: .preprod)
+```
+
+You can also point at a self-hosted Blockfrost instance with a custom base path:
+
+```swift
+let api = try Blockfrost(
+    network: .mainnet,
+    projectId: "self_hosted",
+    basePath: "https://blockfrost.example.internal/api/v0"
+)
+```
+
+### Calling an endpoint
+
+Every endpoint returns a generated response enum; switch on it (or use `try response.ok`) to get the typed body.
+
+```swift
+// Health check
+let health = try await api.client.getHealth().ok.body.json
+print("Healthy:", health.isHealthy)
+
+// Latest epoch
+let epoch = try await api.client.getEpochsLatest().ok.body.json
+print("Epoch:", epoch.epoch, "fees:", epoch.fees)
+
+// Latest block
+let block = try await api.client.getBlocksLatest().ok.body.json
+print("Block height:", block.height ?? 0)
+```
+
+### Handling responses
+
+Each operation produces a response that distinguishes success from documented error codes. Use a `switch` for full coverage:
+
+```swift
+let response = try await api.client.getEpochsLatest()
+
+switch response {
+case .ok(let ok):
+    let json = try ok.body.json
+    print("Current epoch:", json.epoch)
+case .badRequest(let err):
+    print("Bad request:", try err.body.json)
+case .unauthorized:
+    print("Invalid project ID")
+case .forbidden:
+    print("Project ID is over its usage limit")
+case .notFound:
+    print("Resource not found")
+case .undocumented(statusCode: let code, _):
+    print("Unexpected status:", code)
+default:
+    break
+}
+```
+
+### Submitting a transaction
+
+```swift
+let cborBytes: [UInt8] = /* serialized transaction */
+let response = try await api.client.postTxSubmit(
+    body: .applicationCbor(HTTPBody(cborBytes))
+)
+let txHash = try response.ok.body.plainText
+print("Submitted:", try await String(collecting: txHash, upTo: 1024))
+```
+
+### Testing with a mock transport
+
+`Blockfrost` accepts a pre-built `Client`, so you can swap in an in-memory transport for unit tests:
+
+```swift
+let api = try Blockfrost(
+    network: .mainnet,
+    projectId: "fake-project-id",
+    client: Client(
+        serverURL: URL(string: "https://cardano-mainnet.blockfrost.io/api/v0")!,
+        transport: MyMockTransport()
+    )
+)
+```
+
+## Midnight (`SwiftBlockfrostMidnight`)
+
+Midnight uses GraphQL, not REST: queries and mutations are POSTed as JSON,
+and subscriptions stream over WebSocket using the
+[`graphql-transport-ws`](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md)
+protocol. The `Midnight` client wraps both, plus exposes the JSON-RPC node
+URL for callers who want to talk to the node directly.
+
+### Creating a client
+
+```swift
+import SwiftBlockfrostMidnight
+
+let midnight = try Midnight(
+    network: .preview,
+    projectId: "midnight_preview_xxxxxxxxxxxxxxxx"
+)
+```
+
+The project ID can also be loaded from the `BLOCKFROST_MIDNIGHT_API_KEY`
+environment variable (configurable via `environmentVariable:`). Use a
+Midnight-specific project ID — the Cardano one will not authenticate.
+
+### Running a query
+
+```swift
+struct LatestBlockData: Decodable, Sendable {
+    let block: Block
+    struct Block: Decodable, Sendable { let height: Int; let hash: String }
+}
+
+let latest = try await midnight.query(
+    "query { block { height hash } }",
+    as: LatestBlockData.self
+)
+print("Block height:", latest.block.height)
+```
+
+Variables are typed via `GraphQLValue`, which accepts Swift literals directly:
+
+```swift
+let result = try await midnight.query(
+    "query Block($n: Int!) { block(height: $n) { hash } }",
+    variables: ["n": 12345],
+    as: BlockData.self
+)
+```
+
+### Subscribing to live updates
+
+`subscribe(...)` returns an `AsyncThrowingStream`. The connection is opened
+on first iteration and torn down cleanly when the loop exits:
+
+```swift
+for try await frame in midnight.subscribe(
+    "subscription { block { height hash } }",
+    as: LatestBlockData.self
+) {
+    print("New block:", frame.block.height)
+}
+```
+
+The default WebSocket transport, `NIOWebSocketSubscriptionTransport`, opens
+one fresh connection per subscription. If you create many `Midnight`
+instances, share an event loop group:
+
+```swift
+import NIOPosix
+
+let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+let transport = NIOWebSocketSubscriptionTransport(eventLoopGroup: group)
+let midnight = try Midnight(network: .preview, subscriptionTransport: transport)
+// ...
+try group.syncShutdownGracefully()
+```
+
+### Testing
+
+Both transports are protocols. Drive them from tests with the supplied
+closure-based mocks — no network access:
+
+```swift
+let http = ClosureGraphQLHTTPTransport { _, _, _ in
+    Data(#"{"data":{"block":{"height":42,"hash":"x"}}}"#.utf8)
+}
+let ws = ClosureGraphQLSubscriptionTransport { _, _, _, continuation in
+    continuation.yield(Data(#"{"data":{"block":{"height":1,"hash":"a"}}}"#.utf8))
+    continuation.finish()
+}
+let midnight = try Midnight(
+    network: .preview,
+    projectId: "fake",
+    httpTransport: http,
+    subscriptionTransport: ws
+)
+```
+
+### Network URLs
+
+`MidnightNetwork` exposes the three Blockfrost-hosted Midnight endpoints:
+
+```swift
+MidnightNetwork.mainnet.indexerHTTPURL       // https://midnight-mainnet.blockfrost.io/api/v0
+MidnightNetwork.mainnet.indexerWebSocketURL  // wss://midnight-mainnet.blockfrost.io/api/v0/ws
+MidnightNetwork.mainnet.nodeRPCURL           // https://rpc.midnight-mainnet.blockfrost.io
+```
+
+## Documentation
+
+Generated DocC documentation is hosted on the [Swift Package Index](https://swiftpackageindex.com/Kingpin-Apps/swift-blockfrost-api/documentation/swiftblockfrostapi).
+
+For the full list of available Cardano endpoints, request parameters, and response models, see the [Blockfrost OpenAPI spec](https://docs.blockfrost.io/) — every operation in the spec is exposed on `Blockfrost.client`. For Midnight, see the [Blockfrost Midnight API reference](https://docs.blockfrost.io/midnight/).
+
+## License
+
+This project is released under the MIT License. See [LICENSE](LICENSE) for details.
