@@ -28,8 +28,8 @@ Both ship from this single package. Add only the products you need.
 | watchOS  | 7.0             |
 | tvOS     | 14.0            |
 
-- Swift 6.0+
-- Xcode 16+
+- Swift 6.2+ (swift-openapi-runtime 1.13 requires it)
+- Xcode 26+
 
 ## Installation
 
