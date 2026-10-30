@@ -6183,13 +6183,13 @@ paths:
                               type: object
                               properties:
                                 coins:
-                                  type: number
+                                  $ref: '#/components/schemas/ledger_uint64'
                                   description: Lovelace amount
                                 assets:
                                   type: object
                                   description: Assets amount
                                   additionalProperties:
-                                    type: number
+                                    $ref: '#/components/schemas/ledger_uint64'
                               required:
                                 - coins
                             datum_hash:
@@ -7081,6 +7081,23 @@ paths:
           $ref: '#/components/responses/500'
 components:
   schemas:
+    ledger_decimal:
+      type: number
+      description: Exact ledger rational (ratio, price, threshold). Decoded as Foundation.Decimal.
+    ledger_decimal_nullable:
+      type: number
+      nullable: true
+      description: Exact ledger rational (ratio, price, threshold), or null. Decoded as Foundation.Decimal.
+    ledger_uint64:
+      type: integer
+      description: Unsigned ledger integer (0...2^64-1). Decoded as Swift.UInt64.
+    ledger_uint64_nullable:
+      type: integer
+      nullable: true
+      description: Unsigned ledger integer (0...2^64-1), or null. Decoded as Swift.UInt64.
+    ledger_int64:
+      type: integer
+      description: Signed ledger integer (-2^63...2^63-1). Decoded as Swift.Int64.
     onchain_metadata_cip25:
       $ref: '#/components/schemas/asset_onchain_metadata_cip25'
     onchain_metadata_cip68_ft_333:
@@ -7264,11 +7281,11 @@ components:
       type: object
       properties:
         active_slots_coefficient:
-          type: number
+          $ref: '#/components/schemas/ledger_decimal'
           example: 0.05
           description: The proportion of slots in which blocks should be issued
         update_quorum:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 5
           description: >-
             Determines the quorum needed for votes on the protocol parameter
@@ -7278,11 +7295,11 @@ components:
           example: '45000000000000000'
           description: The total number of lovelace in the system
         network_magic:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 764824073
           description: Network identifier
         epoch_length:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 432000
           description: Number of slots in an epoch
         system_start:
@@ -7290,21 +7307,21 @@ components:
           example: 1506203091
           description: Time of slot 0 in UNIX time
         slots_per_kes_period:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 129600
           description: Number of slots in an KES period
         slot_length:
-          type: integer
+          $ref: '#/components/schemas/ledger_decimal'
           example: 1
           description: Duration of one slot in seconds
         max_kes_evolutions:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 62
           description: >-
             The maximum number of time a KES key can be evolved before a pool
             operator must create a new operational certificate
         security_param:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 2160
           description: Security parameter k
       required:
@@ -7349,9 +7366,9 @@ components:
           description: Voting threshold of the committee.
           properties:
             numerator:
-              type: integer
+              $ref: '#/components/schemas/ledger_uint64'
             denominator:
-              type: integer
+              $ref: '#/components/schemas/ledger_uint64'
           required:
             - numerator
             - denominator
@@ -7992,32 +8009,27 @@ components:
               description: Epoch number
               nullable: true
             min_fee_a:
-              type: integer
+              $ref: '#/components/schemas/ledger_uint64_nullable'
               example: 44
               description: >-
                 The linear factor for the minimum fee calculation for given
                 epoch
-              nullable: true
             min_fee_b:
-              type: integer
+              $ref: '#/components/schemas/ledger_uint64_nullable'
               example: 155381
               description: The constant factor for the minimum fee calculation
-              nullable: true
             max_block_size:
-              type: integer
+              $ref: '#/components/schemas/ledger_uint64_nullable'
               example: 65536
               description: Maximum block body size in Bytes
-              nullable: true
             max_tx_size:
-              type: integer
+              $ref: '#/components/schemas/ledger_uint64_nullable'
               example: 16384
               description: Maximum transaction size
-              nullable: true
             max_block_header_size:
-              type: integer
+              $ref: '#/components/schemas/ledger_uint64_nullable'
               example: 1100
               description: Maximum block header size
-              nullable: true
             key_deposit:
               type: string
               example: '2000000'
@@ -8029,50 +8041,42 @@ components:
               description: The amount of a pool registration deposit in Lovelaces
               nullable: true
             e_max:
-              type: integer
+              $ref: '#/components/schemas/ledger_uint64_nullable'
               example: 18
               description: Epoch bound on pool retirement
-              nullable: true
             n_opt:
-              type: integer
+              $ref: '#/components/schemas/ledger_uint64_nullable'
               example: 150
               description: Desired number of pools
-              nullable: true
             a0:
-              type: number
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               example: 0.3
               description: Pool pledge influence
-              nullable: true
             rho:
-              type: number
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               example: 0.003
               description: Monetary expansion
-              nullable: true
             tau:
-              type: number
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               example: 0.2
               description: Treasury expansion
-              nullable: true
             decentralisation_param:
-              type: number
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               example: 0.5
               description: Percentage of blocks produced by federated nodes
-              nullable: true
             extra_entropy:
               type: string
               nullable: true
               example: null
               description: Seed for extra entropy
             protocol_major_ver:
-              type: integer
+              $ref: '#/components/schemas/ledger_uint64_nullable'
               example: 2
               description: Accepted protocol major version
-              nullable: true
             protocol_minor_ver:
-              type: integer
+              $ref: '#/components/schemas/ledger_uint64_nullable'
               example: 0
               description: Accepted protocol minor version
-              nullable: true
             min_utxo:
               type: string
               example: '1000000'
@@ -8084,7 +8088,10 @@ components:
               description: Minimum stake cost forced on the pool
               nullable: true
             cost_models:
-              additionalProperties: true
+              additionalProperties:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ledger_int64'
               type: object
               nullable: true
               example:
@@ -8096,13 +8103,11 @@ components:
                   - 0
               description: Cost models parameters for Plutus Core scripts in raw list form
             price_mem:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               example: 0.0577
               description: The per word cost of script memory usage
             price_step:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               example: 0.0000721
               description: The cost of script execution step usage
             max_tx_ex_mem:
@@ -8139,15 +8144,13 @@ components:
               example: '5000'
               description: The maximum Val size
             collateral_percent:
-              type: integer
-              nullable: true
+              $ref: '#/components/schemas/ledger_uint64_nullable'
               example: 150
               description: >-
                 The percentage of the transactions fee which must be provided as
                 collateral when including non-native scripts
             max_collateral_inputs:
-              type: integer
-              nullable: true
+              $ref: '#/components/schemas/ledger_uint64_nullable'
               example: 3
               description: The maximum number of collateral inputs allowed in a transaction
             coins_per_utxo_size:
@@ -8166,86 +8169,72 @@ components:
                 Cost per UTxO word for Alonzo. Cost per UTxO byte for Babbage
                 and later.
             pvt_motion_no_confidence:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 Pool Voting threshold for motion of no-confidence. New in
                 13.2-Conway.
             pvt_committee_normal:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 Pool Voting threshold for new committee/threshold (normal
                 state). New in 13.2-Conway.
             pvt_committee_no_confidence:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 Pool Voting threshold for new committee/threshold (state of
                 no-confidence). New in 13.2-Conway.
             pvt_hard_fork_initiation:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 Pool Voting threshold for hard-fork initiation. New in
                 13.2-Conway.
             dvt_motion_no_confidence:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 DRep Vote threshold for motion of no-confidence. New in
                 13.2-Conway.
             dvt_committee_normal:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 DRep Vote threshold for new committee/threshold (normal state).
                 New in 13.2-Conway.
             dvt_committee_no_confidence:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 DRep Vote threshold for new committee/threshold (state of
                 no-confidence). New in 13.2-Conway.
             dvt_update_to_constitution:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 DRep Vote threshold for update to the Constitution. New in
                 13.2-Conway.
             dvt_hard_fork_initiation:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 DRep Vote threshold for hard-fork initiation. New in
                 13.2-Conway.
             dvt_p_p_network_group:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 DRep Vote threshold for protocol parameter changes, network
                 group. New in 13.2-Conway.
             dvt_p_p_economic_group:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 DRep Vote threshold for protocol parameter changes, economic
                 group. New in 13.2-Conway.
             dvt_p_p_technical_group:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 DRep Vote threshold for protocol parameter changes, technical
                 group. New in 13.2-Conway.
             dvt_p_p_gov_group:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 DRep Vote threshold for protocol parameter changes, governance
                 group. New in 13.2-Conway.
             dvt_treasury_withdrawal:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: DRep Vote threshold for treasury withdrawal. New in 13.2-Conway.
             committee_min_size:
               type: string
@@ -8278,21 +8267,18 @@ components:
               format: word64type
               description: DRep activity period. New in 13.2-Conway.
             pvtpp_security_group:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               deprecated: true
               description: >-
                 Pool Voting threshold for security-relevant protocol parameters
                 changes. Renamed to pvt_p_p_security_group.
             pvt_p_p_security_group:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
               description: >-
                 Pool Voting threshold for security-relevant protocol parameters
                 changes.
             min_fee_ref_script_cost_per_byte:
-              type: number
-              nullable: true
+              $ref: '#/components/schemas/ledger_decimal_nullable'
           required:
             - min_fee_a
             - min_fee_b
@@ -8725,23 +8711,23 @@ components:
           example: 225
           description: Epoch number
         min_fee_a:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 44
           description: The linear factor for the minimum fee calculation for given epoch
         min_fee_b:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 155381
           description: The constant factor for the minimum fee calculation
         max_block_size:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 65536
           description: Maximum block body size in Bytes
         max_tx_size:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 16384
           description: Maximum transaction size
         max_block_header_size:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 1100
           description: Maximum block header size
         key_deposit:
@@ -8753,27 +8739,27 @@ components:
           example: '500000000'
           description: The amount of a pool registration deposit in Lovelaces
         e_max:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 18
           description: Epoch bound on pool retirement
         n_opt:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 150
           description: Desired number of pools
         a0:
-          type: number
+          $ref: '#/components/schemas/ledger_decimal'
           example: 0.3
           description: Pool pledge influence
         rho:
-          type: number
+          $ref: '#/components/schemas/ledger_decimal'
           example: 0.003
           description: Monetary expansion
         tau:
-          type: number
+          $ref: '#/components/schemas/ledger_decimal'
           example: 0.2
           description: Treasury expansion
         decentralisation_param:
-          type: number
+          $ref: '#/components/schemas/ledger_decimal'
           example: 0.5
           description: Percentage of blocks produced by federated nodes
         extra_entropy:
@@ -8782,11 +8768,11 @@ components:
           example: null
           description: Seed for extra entropy
         protocol_major_ver:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 2
           description: Accepted protocol major version
         protocol_minor_ver:
-          type: integer
+          $ref: '#/components/schemas/ledger_uint64'
           example: 0
           description: Accepted protocol minor version
         min_utxo:
@@ -8820,7 +8806,10 @@ components:
             Cost models parameters for Plutus Core scripts. Deprecated, use
             `cost_models_raw` instead.
         cost_models_raw:
-          additionalProperties: true
+          additionalProperties:
+            type: array
+            items:
+              $ref: '#/components/schemas/ledger_int64'
           type: object
           nullable: true
           example:
@@ -8880,13 +8869,11 @@ components:
               - ...
           description: Cost models parameters for Plutus Core scripts in raw list form
         price_mem:
-          type: number
-          nullable: true
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           example: 0.0577
           description: The per word cost of script memory usage
         price_step:
-          type: number
-          nullable: true
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           example: 0.0000721
           description: The cost of script execution step usage
         max_tx_ex_mem:
@@ -8923,15 +8910,13 @@ components:
           example: '5000'
           description: The maximum Val size
         collateral_percent:
-          type: integer
-          nullable: true
+          $ref: '#/components/schemas/ledger_uint64_nullable'
           example: 150
           description: >-
             The percentage of the transactions fee which must be provided as
             collateral when including non-native scripts
         max_collateral_inputs:
-          type: integer
-          nullable: true
+          $ref: '#/components/schemas/ledger_uint64_nullable'
           example: 3
           description: The maximum number of collateral inputs allowed in a transaction
         coins_per_utxo_size:
@@ -8950,66 +8935,52 @@ components:
             Cost per UTxO word for Alonzo. Cost per UTxO byte for Babbage and
             later.
         pvt_motion_no_confidence:
-          type: number
-          nullable: true
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: Pool Voting threshold for motion of no-confidence.
         pvt_committee_normal:
-          nullable: true
-          type: number
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: Pool Voting threshold for new committee/threshold (normal state).
         pvt_committee_no_confidence:
-          nullable: true
-          type: number
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: >-
             Pool Voting threshold for new committee/threshold (state of
             no-confidence).
         pvt_hard_fork_initiation:
-          nullable: true
-          type: number
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: Pool Voting threshold for hard-fork initiation.
         dvt_motion_no_confidence:
-          nullable: true
-          type: number
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: DRep Vote threshold for motion of no-confidence.
         dvt_committee_normal:
-          nullable: true
-          type: number
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: DRep Vote threshold for new committee/threshold (normal state).
         dvt_committee_no_confidence:
-          nullable: true
-          type: number
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: >-
             DRep Vote threshold for new committee/threshold (state of
             no-confidence).
         dvt_update_to_constitution:
-          nullable: true
-          type: number
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: DRep Vote threshold for update to the Constitution.
         dvt_hard_fork_initiation:
-          nullable: true
-          type: number
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: DRep Vote threshold for hard-fork initiation.
         dvt_p_p_network_group:
-          nullable: true
-          type: number
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: 'DRep Vote threshold for protocol parameter changes, network group.'
         dvt_p_p_economic_group:
-          nullable: true
-          type: number
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: 'DRep Vote threshold for protocol parameter changes, economic group.'
         dvt_p_p_technical_group:
-          nullable: true
-          type: number
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: 'DRep Vote threshold for protocol parameter changes, technical group.'
         dvt_p_p_gov_group:
-          nullable: true
-          type: number
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: >-
             DRep Vote threshold for protocol parameter changes, governance
             group.
         dvt_treasury_withdrawal:
-          nullable: true
-          type: number
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: DRep Vote threshold for treasury withdrawal.
         committee_min_size:
           type: string
@@ -9036,21 +9007,18 @@ components:
           nullable: true
           description: DRep activity period.
         pvtpp_security_group:
-          type: number
-          nullable: true
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           deprecated: true
           description: >-
             Pool Voting threshold for security-relevant protocol parameters
             changes. Renamed to pvt_p_p_security_group.
         pvt_p_p_security_group:
-          type: number
-          nullable: true
+          $ref: '#/components/schemas/ledger_decimal_nullable'
           description: >-
             Pool Voting threshold for security-relevant protocol parameters
             changes.
         min_fee_ref_script_cost_per_byte:
-          type: number
-          nullable: true
+          $ref: '#/components/schemas/ledger_decimal_nullable'
       required:
         - epoch
         - min_fee_a
@@ -9584,7 +9552,7 @@ components:
             example: '5000000000'
             description: Stake pool certificate pledge in Lovelaces
           margin_cost:
-            type: number
+            $ref: '#/components/schemas/ledger_decimal'
             example: 0.05
             description: Margin tax cost of the stake pool
           fixed_cost:
@@ -11186,7 +11154,7 @@ components:
             example: '5000000000'
             description: Stake pool certificate pledge
           margin_cost:
-            type: number
+            $ref: '#/components/schemas/ledger_decimal'
             example: 0.05
             description: Margin tax cost of the stake pool
           fixed_cost:
@@ -11445,7 +11413,7 @@ components:
           example: '5000000001'
           description: Stake pool current pledge
         margin_cost:
-          type: number
+          $ref: '#/components/schemas/ledger_decimal'
           example: 0.05
           description: Margin tax cost of the stake pool
         fixed_cost:
@@ -12379,13 +12347,13 @@ components:
             description: Era parameters
             properties:
               epoch_length:
-                type: integer
+                $ref: '#/components/schemas/ledger_uint64'
                 description: Epoch length in number of slots
               slot_length:
-                type: integer
+                $ref: '#/components/schemas/ledger_decimal'
                 description: Slot length in seconds
               safe_zone:
-                type: integer
+                $ref: '#/components/schemas/ledger_uint64'
                 description: >-
                   Zone in which it is guaranteed that no hard fork can take
                   place

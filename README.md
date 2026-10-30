@@ -144,6 +144,20 @@ default:
 }
 ```
 
+### Exact ledger numbers
+
+Ledger values decode without loss: protocol-parameter ratios, prices, voting
+thresholds, pool margins and genesis `active_slots_coefficient` / `slot_length`
+are `Decimal`; integer protocol and genesis parameters are `UInt64`; raw Plutus
+cost models are `[String: [Int64]]`. Lovelace and token amounts stay the exact
+digit strings Blockfrost sends.
+
+```swift
+let params = try await api.client.getEpochsLatestParameters().ok.body.json
+let priceStep: Decimal? = params.priceStep  // 0.0000721, not a Double
+let minFeeA: UInt64 = params.minFeeA
+```
+
 ### Submitting a transaction
 
 ```swift
@@ -276,6 +290,11 @@ MidnightNetwork.mainnet.indexerHTTPURL       // https://midnight-mainnet.blockfr
 MidnightNetwork.mainnet.indexerWebSocketURL  // wss://midnight-mainnet.blockfrost.io/api/v0/ws
 MidnightNetwork.mainnet.nodeRPCURL           // https://rpc.midnight-mainnet.blockfrost.io
 ```
+
+## Updating the OpenAPI spec
+
+After replacing `Sources/SwiftBlockfrostAPI/openapi.yaml` with a fresh upstream copy, run `just exact-numbers`
+(`python3 scripts/exact-numbers.py`). It idempotently re-applies the local patches: OpenAPI 3.0 nullability and the exact ledger number types above.
 
 ## Documentation
 

@@ -3,3 +3,16 @@ generate:
   - client
 accessModifier: public
 namingStrategy: idiomatic
+# Foundation.Decimal (typeOverrides below) is not in the generator's default
+# selective Foundation imports.
+additionalImports:
+  - Foundation
+# Exact ledger numbers: the ledger_* schemas are added to openapi.yaml by
+# scripts/exact-numbers.py (`just exact-numbers`).
+typeOverrides:
+  schemas:
+    ledger_decimal: Foundation.Decimal
+    ledger_decimal_nullable: Foundation.Decimal
+    ledger_uint64: Swift.UInt64
+    ledger_uint64_nullable: Swift.UInt64
+    ledger_int64: Swift.Int64
