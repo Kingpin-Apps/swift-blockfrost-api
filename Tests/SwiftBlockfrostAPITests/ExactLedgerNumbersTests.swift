@@ -492,4 +492,90 @@ struct ExactLedgerNumbersTests {
             _ = try await client(returning: tooBig).getGenesis().ok.body.json
         }
     }
+
+    @Test("governance_description keeps 22-digit decimals and UInt64.max exact, bools stay bools")
+    func governanceDescription() async throws {
+        let json = """
+        {
+          "id": "gov_action1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygsq6dmejn",
+          "tx_hash": "2dd15e0ef6e6a17841cb9541c27724072ce4d4b79b91e58432fbaa32d9572531",
+          "cert_index": 0,
+          "governance_type": "parameter_change",
+          "governance_description": {
+            "tag": "ParameterChange",
+            "contents": [
+              null,
+              {"poolVotingThresholds": {"ppSecurityGroup": 0.5100000000000000000001}, "maxTxSize": 18446744073709551615},
+              true,
+              false,
+              1,
+              0,
+              [-7, "text"]
+            ]
+          },
+          "deposit": "100000000000",
+          "return_address": "stake1uxqh9rn76n8nynsnyvf4ulndjv0srcc8jtvumut3989cqmgjt49h6",
+          "ratified_epoch": null,
+          "enacted_epoch": null,
+          "dropped_epoch": null,
+          "expired_epoch": null,
+          "expiration": 560
+        }
+        """
+        let proposal = try await client(returning: json)
+            .getGovernanceProposalsGovActionId(path: .init(govActionId: "x"))
+            .ok.body.json
+        let description = try #require(proposal.governanceDescription)
+        #expect(description["tag"] == .string("ParameterChange"))
+        guard case .array(let contents) = try #require(description["contents"]) else {
+            Issue.record("contents is not an array")
+            return
+        }
+        #expect(contents.count == 7)
+        #expect(contents[0] == .null)
+        let change = contents[1]
+        #expect(change["poolVotingThresholds"]?["ppSecurityGroup"] == .number(exact("0.5100000000000000000001")))
+        #expect(change["maxTxSize"] == .number(Decimal(UInt64.max)))
+        #expect(change["maxTxSize"] == .number(exact("18446744073709551615")))
+        #expect(contents[2] == .bool(true))
+        #expect(contents[3] == .bool(false))
+        #expect(contents[4] == .number(1))
+        #expect(contents[5] == .number(0))
+        #expect(contents[6] == .array([.number(-7), .string("text")]))
+    }
+
+    @Test("A null governance_description decodes as nil")
+    func governanceDescriptionNull() async throws {
+        let json = """
+        {"id": "g", "tx_hash": "00", "cert_index": 0, "governance_type": "info_action",
+         "governance_description": null, "deposit": "0", "return_address": "stake1",
+         "ratified_epoch": null, "enacted_epoch": null, "dropped_epoch": null,
+         "expired_epoch": null, "expiration": 1}
+        """
+        let proposal = try await client(returning: json)
+            .getGovernanceProposalsGovActionId(path: .init(govActionId: "x"))
+            .ok.body.json
+        #expect(proposal.governanceDescription == nil)
+    }
+
+    @Test("Datum JSON keeps big integers exact")
+    func datumJSON() async throws {
+        let datum = try await client(returning: #"{"json_value": {"int": 340282366920938463463374607431768211455}}"#)
+            .getScriptsDatumDatumHash(path: .init(datumHash: "00"))
+            .ok.body.json
+        #expect(datum.jsonValue["int"] == .number(exact("340282366920938463463374607431768211455")))
+    }
+
+    @Test("LedgerJSON round-trips through JSONEncoder exactly")
+    func ledgerJSONRoundTrip() throws {
+        let value = LedgerJSON.object([
+            "big": .number(Decimal(UInt64.max)),
+            "ratio": .number(exact("0.5100000000000000000001")),
+            "flag": .bool(true),
+            "none": .null,
+            "list": .array([.string("a"), .number(-1)]),
+        ])
+        let data = try JSONEncoder().encode(value)
+        #expect(try JSONDecoder().decode(LedgerJSON.self, from: data) == value)
+    }
 }

@@ -16,3 +16,5 @@ typeOverrides:
     ledger_uint64: Swift.UInt64
     ledger_uint64_nullable: Swift.UInt64
     ledger_int64: Swift.Int64
+    ledger_json: LedgerJSON
+    ledger_json_nullable: LedgerJSON

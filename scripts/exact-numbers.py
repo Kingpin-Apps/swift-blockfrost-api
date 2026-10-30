@@ -17,7 +17,10 @@ so the file's formatting and comments survive):
 3. Points every ledger ratio and ledger integer listed in ``TARGETS`` at those
    schemas (ratios that upstream types as ``number`` would otherwise decode as
    ``Double``, and integers as ``Int``).
-4. Gives the raw Plutus cost-model maps a typed schema (``[String: [Int64]]``)
+4. Points free-form JSON that carries ledger numbers (``governance_description``,
+   the named ``cost_models`` map, datum ``json_value``) at ``ledger_json``,
+   overridden to ``LedgerJSON`` so numbers decode as exact ``Decimal``.
+5. Gives the raw Plutus cost-model maps a typed schema (``[String: [Int64]]``)
    instead of an untyped ``OpenAPIObjectContainer``, which stores numbers as
    ``Double``.
 
@@ -62,11 +65,22 @@ LEDGER_SCHEMAS: dict[str, tuple[str, bool, str]] = {
         False,
         "Signed ledger integer (-2^63...2^63-1). Decoded as Swift.Int64.",
     ),
+    "ledger_json": (
+        "object",
+        False,
+        "Free-form ledger JSON. Decoded as LedgerJSON (numbers as exact Decimal).",
+    ),
+    "ledger_json_nullable": (
+        "object",
+        True,
+        "Free-form ledger JSON, or null. Decoded as LedgerJSON (numbers as exact Decimal).",
+    ),
 }
 
 DECIMAL = "decimal"
 UINT64 = "uint64"
 COST_MODELS = "cost_models"
+JSON = "json"
 
 PROTOCOL_RATIOS = [
     "a0",
@@ -143,6 +157,11 @@ TARGETS: list[tuple[list[str], str]] = (
         # Ogmios additional UTxO set sent to /utils/txs/evaluate/utxos.
         (EVALUATE_UTXOS + ["coins"], UINT64),
         (EVALUATE_UTXOS + ["assets", "additionalProperties"], UINT64),
+        # Free-form JSON that carries ledger numbers (OpenAPIObjectContainer
+        # would hold them as Double).
+        (["components", "schemas", "proposal", "properties", "governance_description"], JSON),
+        (EPOCH_PARAMS + ["cost_models"], JSON),
+        (["components", "schemas", "script_datum", "properties", "json_value"], JSON),
     ]
 )
 
@@ -280,6 +299,24 @@ def retarget_number(lines: list[str], path: list[str], kind: str) -> bool:
     return True
 
 
+def retarget_json(lines: list[str], path: list[str]) -> bool:
+    line, end = locate(lines, path)
+    child_indent, children = child_lines(lines, line, end)
+    values = {lines[i].strip().split(":", 1)[0]: (i, lines[i].strip().split(":", 1)[1].strip()) for i in children}
+    if "$ref" in values:
+        if REF_PREFIX + "ledger_json" not in values["$ref"][1]:
+            raise SystemExit(f"exact-numbers: {'.'.join(path)} already references {values['$ref'][1]}")
+        return False
+    if values.get("type", (None, None))[1] != "object" or values.get("additionalProperties", (None, None))[1] != "true":
+        raise SystemExit(f"exact-numbers: {'.'.join(path)} is not a free-form object (type: object, additionalProperties: true)")
+    nullable = values.get("nullable", (None, "false"))[1] == "true"
+    name = "ledger_json" + ("_nullable" if nullable else "")
+    drop = {values[key][0] for key in ("type", "additionalProperties", "nullable") if key in values}
+    kept = [lines[i] for i in range(line + 1, end) if i not in drop]
+    lines[line + 1 : end] = [" " * child_indent + f"$ref: '{REF_PREFIX}{name}'"] + kept
+    return True
+
+
 def type_cost_models(lines: list[str], path: list[str]) -> bool:
     line, end = locate(lines, path)
     child_indent, children = child_lines(lines, line, end)
@@ -310,6 +347,8 @@ def main() -> None:
     for path, kind in TARGETS:
         if kind == COST_MODELS:
             changed += type_cost_models(lines, path)
+        elif kind == JSON:
+            changed += retarget_json(lines, path)
         else:
             changed += retarget_number(lines, path, kind)
 

@@ -7081,6 +7081,13 @@ paths:
           $ref: '#/components/responses/500'
 components:
   schemas:
+    ledger_json:
+      type: object
+      description: Free-form ledger JSON. Decoded as LedgerJSON (numbers as exact Decimal).
+    ledger_json_nullable:
+      type: object
+      nullable: true
+      description: Free-form ledger JSON, or null. Decoded as LedgerJSON (numbers as exact Decimal).
     ledger_decimal:
       type: number
       description: Exact ledger rational (ratio, price, threshold). Decoded as Foundation.Decimal.
@@ -7918,9 +7925,7 @@ components:
             - treasury_withdrawals
           description: Type of proposal.
         governance_description:
-          additionalProperties: true
-          type: object
-          nullable: true
+          $ref: '#/components/schemas/ledger_json_nullable'
           description: >-
             An object describing the content of this GovActionProposal in a
             readable way.
@@ -8791,9 +8796,7 @@ components:
           example: 1a3be38bcbb7911969283716ad7aa550250226b76a61fc51cc9a9a35d9276d81
           description: Epoch number only used once
         cost_models:
-          additionalProperties: true
-          type: object
-          nullable: true
+          $ref: '#/components/schemas/ledger_json_nullable'
           deprecated: true
           example:
             PlutusV1:
@@ -12143,8 +12146,7 @@ components:
       type: object
       properties:
         json_value:
-          type: object
-          additionalProperties: true
+          $ref: '#/components/schemas/ledger_json'
           description: JSON content of the datum
       required:
         - json_value
