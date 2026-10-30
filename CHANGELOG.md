@@ -1,3 +1,10 @@
+## 0.3.0 (2026-10-30)
+
+### Feat
+
+- decode free-form ledger JSON as LedgerJSON
+- decode ledger numbers exactly
+
 ## 0.2.1 (2026-06-02)
 
 ### Fix
