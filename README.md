@@ -65,9 +65,25 @@ your source files. The Cardano product has no extra dependencies; the
 Midnight product pulls in `swift-nio` and `swift-nio-ssl` for its WebSocket
 subscription transport.
 
+## Blockfrost.io is shutting down
+
+Blockfrost.io takes no new sign-ups. Its preview network closes 2026-12-15, preprod 2026-12-30 and mainnet 2027-01-31. Other providers serve the same API, and this client works with them unchanged:
+
+```swift
+let api = try Blockfrost(provider: .demeter, network: .preprod, projectId: "dmtr_...")
+```
+
+| `BlockfrostProvider` | Networks | Not served |
+|---|---|---|
+| `.demeter` (TxPipe, Dolos) | mainnet, preprod, preview | mempool, `/metrics`, IPFS, NutLink, webhooks |
+| `.iagonInsight` | mainnet, preprod | IPFS, NutLink, `/metrics`; no preview |
+| `.nexus` (GeroWallet) | mainnet, preprod, preview | `/accounts/{stake_address}`, pool history, webhooks |
+
+For a self-hosted Dolos or Yaci Store, pass `basePath`. A key is then optional: with none, no `Project_id` header is sent.
+
 ## Getting a Project ID
 
-Create a free account at [blockfrost.io](https://blockfrost.io) and generate a project ID for the network you want to target (mainnet, preprod, or preview). Make sure the project's network matches the `Network` value you pass to `Blockfrost`.
+Get a key from your provider for the network you want to target (mainnet, preprod, or preview). Make sure the key's network matches the `Network` value you pass to `Blockfrost`.
 
 ## Usage
 

@@ -54,8 +54,11 @@ extension AuthenticationMiddleware: ClientMiddleware {
         next: (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
     ) async throws -> (HTTPResponse, HTTPBody?) {
         var request = request
-        // Adds the `Authorization` header field with the provided value.
-        request.headerFields[.projectId] = projectId
+        // Adds the `Project_id` header field, unless no key was configured
+        // (a self-hosted Dolos or Yaci Store instance needs none).
+        if !projectId.isEmpty {
+            request.headerFields[.projectId] = projectId
+        }
         return try await next(request, body, baseURL)
     }
 }
@@ -85,7 +88,12 @@ public struct Blockfrost: Sendable {
     /// The project ID resolution order is:
     /// 1. The `projectId` argument, if non-`nil`.
     /// 2. The value of the environment variable named by `environmentVariable`.
-    /// 3. Otherwise, throws ``BlockfrostAPIError/missingProjectId(_:)``.
+    /// 3. Otherwise, when `basePath` is set, no key is sent. This suits self-hosted
+    ///    Blockfrost-compatible servers (Dolos, Yaci Store) that need no key.
+    /// 4. Otherwise, throws ``BlockfrostAPIError/missingProjectId(_:)``.
+    ///
+    /// Blockfrost.io is shutting down (mainnet closes 2027-01-31). To use a
+    /// Blockfrost-compatible provider instead, see ``init(provider:network:projectId:environmentVariable:client:)``.
     ///
     /// - Parameters:
     ///   - network: The Cardano network to target. Determines the default base URL.
@@ -110,12 +118,15 @@ public struct Blockfrost: Sendable {
         
         if let projectId = projectId {
             self.projectId = projectId
-        } else if let environmentVariable = environmentVariable {
-            guard let projectId = ProcessInfo.processInfo.environment[environmentVariable],
-                  !projectId.isEmpty else {
-                throw BlockfrostAPIError.missingProjectId("Environment variable \(environmentVariable) is not set or empty.")
-            }
+        } else if let environmentVariable = environmentVariable,
+                  let projectId = ProcessInfo.processInfo.environment[environmentVariable],
+                  !projectId.isEmpty {
             self.projectId = projectId
+        } else if basePath != nil {
+            // A custom server may not need a key; send none.
+            self.projectId = ""
+        } else if let environmentVariable = environmentVariable {
+            throw BlockfrostAPIError.missingProjectId("Environment variable \(environmentVariable) is not set or empty.")
         } else {
             throw BlockfrostAPIError.missingProjectId("No project ID provided and no environment variable specified.")
         }
@@ -139,5 +150,49 @@ public struct Blockfrost: Sendable {
             middlewares: [AuthenticationMiddleware(authorizationHeaderFieldValue: self.projectId)]
         )
     }
-            
+
+    /// Creates a client for a Blockfrost-compatible provider.
+    ///
+    /// The base URL comes from ``BlockfrostProvider/baseURL(for:)``. Every provider
+    /// takes its key in the `Project_id` header, which this client sends.
+    ///
+    /// ```swift
+    /// let api = try Blockfrost(provider: .demeter, network: .preprod, projectId: "dmtr_...")
+    /// ```
+    ///
+    /// - Parameters:
+    ///   - provider: The provider to call.
+    ///   - network: The Cardano network to target.
+    ///   - projectId: The provider's API key. If `nil`, the value is read from
+    ///     `environmentVariable`.
+    ///   - environmentVariable: Name of the environment variable to read when `projectId`
+    ///     is `nil`. Defaults to `"BLOCKFROST_API_KEY"`.
+    ///   - client: Optional pre-built generated `Client`, for tests.
+    /// - Throws: ``BlockfrostAPIError/unsupportedNetwork(_:)`` if the provider does not
+    ///   serve `network`, or ``BlockfrostAPIError/missingProjectId(_:)`` if no key can be
+    ///   resolved.
+    public init(
+        provider: BlockfrostProvider,
+        network: Network,
+        projectId: String? = nil,
+        environmentVariable: String? = "BLOCKFROST_API_KEY",
+        client: Client? = nil
+    ) throws {
+        let url = try provider.baseURL(for: network)
+        let resolvedKey = projectId
+            ?? environmentVariable.flatMap { ProcessInfo.processInfo.environment[$0] }
+        guard let key = resolvedKey, !key.isEmpty else {
+            throw BlockfrostAPIError.missingProjectId(
+                "\(provider.displayName) needs an API key; pass projectId or set \(environmentVariable ?? "an environment variable")."
+            )
+        }
+        try self.init(
+            network: network,
+            projectId: key,
+            basePath: url.absoluteString,
+            environmentVariable: nil,
+            client: client
+        )
+    }
 }
+
