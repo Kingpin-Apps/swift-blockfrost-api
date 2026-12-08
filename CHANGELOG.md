@@ -1,3 +1,9 @@
+## 0.4.0 (2026-12-08)
+
+### Feat
+
+- support Blockfrost-compatible providers and keyless custom servers
+
 ## 0.3.0 (2026-10-30)
 
 ### Feat
