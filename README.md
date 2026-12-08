@@ -45,7 +45,7 @@ https://github.com/Kingpin-Apps/swift-blockfrost-api.git
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/Kingpin-Apps/swift-blockfrost-api.git", from: "0.1.5"),
+    .package(url: "https://github.com/Kingpin-Apps/swift-blockfrost-api.git", from: "0.4.0"),
 ],
 targets: [
     .target(
