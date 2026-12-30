@@ -1,3 +1,9 @@
+## 0.5.0 (2026-12-30)
+
+### Fix
+
+- harden Midnight subscriptions, transport and ledger numbers
+
 ## 0.4.0 (2026-12-08)
 
 ### Feat
