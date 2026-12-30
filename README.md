@@ -174,6 +174,9 @@ let priceStep: Decimal? = params.priceStep  // 0.0000721, not a Double
 let minFeeA: UInt64 = params.minFeeA
 ```
 
+Transaction metadata, asset metadata, datums and native scripts are `LedgerJSON`.
+`LedgerJSON` holds every integer up to 38 digits, and up to 2^128 − 1, exactly. A longer one becomes `.inexactNumber`, which refuses to encode. Read the CBOR form of the value when you need all its digits.
+
 ### Submitting a transaction
 
 ```swift
@@ -199,6 +202,18 @@ let api = try Blockfrost(
     )
 )
 ```
+
+## Untrusted Answers and Redirects
+
+The default client sends requests through `GuardedTransport`. It:
+
+- follows a redirect only on the same scheme, host and port, so your API key never reaches another server
+- keeps no cache on disk or in memory
+- throws for JSON nested more than 128 levels deep, which could otherwise exhaust the stack
+- drops repeated `Content-Type` parameters, which would otherwise stop the process
+- throws for a path value of `.` or `..`, which would change the route
+
+A `Client` you build yourself does not get this by default. Give it `GuardedTransport()`, or `GuardedTransport(wrapping: yourTransport)` (your own transport then decides about redirects and caching).
 
 ## Midnight (`SwiftBlockfrostMidnight`)
 
@@ -262,9 +277,16 @@ for try await frame in midnight.subscribe(
 }
 ```
 
+A subscription ends with an error when the server refuses the upgrade, closes the
+connection, or sends a message over 16 MiB or JSON nested more than 128 levels deep.
+Only a `complete` message from the server ends the loop without one. It does not
+reconnect. When your loop falls behind, the transport stops reading from the server
+until it catches up. `NIOWebSocketSubscriptionTransport(maximumMessageSize:handshakeTimeout:)`
+changes the size limit and the 30-second limit on connecting.
+
 The default WebSocket transport, `NIOWebSocketSubscriptionTransport`, opens
-one fresh connection per subscription. If you create many `Midnight`
-instances, share an event loop group:
+one fresh connection per subscription on NIO's shared event loop group. To use
+your own group:
 
 ```swift
 import NIOPosix

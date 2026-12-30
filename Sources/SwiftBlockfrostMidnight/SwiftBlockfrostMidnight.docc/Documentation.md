@@ -96,8 +96,8 @@ connection per `subscribe(...)` call (no multiplexing in the current
 release). The connection is torn down when the consuming `for try await`
 loop exits — whether normally, by `break`, or by error.
 
-If you create many `Midnight` clients in a single process, share an
-`EventLoopGroup` to avoid spinning up a new pool per client:
+Subscriptions run on NIO's shared event loop group, which lives as long as the
+process. To use your own group:
 
 ```swift
 import NIOPosix
@@ -113,9 +113,10 @@ let midnight = try Midnight(
 try eventLoopGroup.syncShutdownGracefully()
 ```
 
-When ``NIOWebSocketSubscriptionTransport`` owns its event loop group (the
-default), it provides ``NIOWebSocketSubscriptionTransport/shutdown()`` for
-graceful teardown.
+Only a `complete` message from the server ends the loop without an error. A refused
+upgrade, a closed connection, a message over the size limit (16 MiB) or JSON nested
+more than 128 levels deep throws. The transport does not reconnect. When your loop
+falls behind, it stops reading from the server until the loop catches up.
 
 ### Error handling
 

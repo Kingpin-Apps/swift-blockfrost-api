@@ -578,4 +578,18 @@ struct ExactLedgerNumbersTests {
         let data = try JSONEncoder().encode(value)
         #expect(try JSONDecoder().decode(LedgerJSON.self, from: data) == value)
     }
+
+    @Test("Transaction and asset metadata keep integers outside Int64", arguments: ["18446744073709551615", "-9223372036854775809"])
+    func metadata(number: String) async throws {
+        let expected = LedgerJSON.number(exact(number))
+        let rows = try await client(returning: #"[{"label": "674", "json_metadata": {"n": \#(number)}}, {"label": "1", "json_metadata": \#(number)}]"#)
+            .getTxsHashMetadata(path: .init(hash: "00")).ok.body.json
+        #expect(rows.first?.jsonMetadata["n"] == expected)
+        #expect(rows.last?.jsonMetadata == expected)
+
+        let labelled = try await client(returning: #"[{"tx_hash": "00", "json_metadata": [\#(number)]}, {"tx_hash": "01", "json_metadata": null}]"#)
+            .getMetadataTxsLabelsLabel(path: .init(label: "674")).ok.body.json
+        #expect(labelled.first?.jsonMetadata == .array([expected]))
+        #expect(labelled.last?.jsonMetadata == nil)
+    }
 }

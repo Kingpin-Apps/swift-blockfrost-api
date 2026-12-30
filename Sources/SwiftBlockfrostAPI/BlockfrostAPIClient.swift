@@ -146,7 +146,7 @@ public struct Blockfrost: Sendable {
         
         self.client = client ?? Client(
             serverURL: serverURL,
-            transport: URLSessionTransport(),
+            transport: GuardedTransport(),
             middlewares: [AuthenticationMiddleware(authorizationHeaderFieldValue: self.projectId)]
         )
     }

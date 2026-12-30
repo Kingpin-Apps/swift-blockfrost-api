@@ -53,6 +53,12 @@ extension GraphQLValue: Encodable {
 
 extension GraphQLValue: Decodable {
     public init(from decoder: Decoder) throws {
+        guard decoder.codingPath.count <= maximumJSONDepth else {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: [],
+                debugDescription: "JSON is nested more than \(maximumJSONDepth) levels deep."
+            ))
+        }
         let container = try decoder.singleValueContainer()
         if container.decodeNil() {
             self = .null

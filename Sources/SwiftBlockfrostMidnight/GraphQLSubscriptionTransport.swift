@@ -20,7 +20,8 @@ public protocol GraphQLSubscriptionTransport: Sendable {
     /// 5. Yield each `next` payload (as the raw `payload` JSON bytes) until a
     ///    `complete` arrives — at which point the stream finishes — or an
     ///    `error` arrives, at which point the stream finishes throwing
-    ///    ``MidnightError/graphQLErrors(errors:data:)``.
+    ///    ``MidnightError/graphQLErrors(errors:data:)``. Any other end, such as
+    ///    a lost connection, finishes the stream throwing.
     /// 6. Send a `complete` and tear down the connection if the consumer
     ///    cancels the stream.
     func subscribe(

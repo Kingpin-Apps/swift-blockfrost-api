@@ -57,7 +57,11 @@ extension GraphQLTransportWSMessage {
     }
 
     /// Decodes a JSON payload received as a WebSocket text frame.
+    ///
+    /// - Throws: ``MidnightError/invalidResponse(_:)`` when the frame does not have
+    ///   the shape the protocol requires, or is nested more than 128 levels deep.
     public static func decode(_ data: Data) throws -> GraphQLTransportWSMessage {
+        try checkJSONDepth(data)
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MidnightError.invalidResponse("graphql-transport-ws frame is not a JSON object.")
         }
@@ -77,20 +81,20 @@ extension GraphQLTransportWSMessage {
             guard let id = object["id"] as? String else {
                 throw MidnightError.invalidResponse("`subscribe` frame missing `id`.")
             }
-            guard let payloadAny = object["payload"] else {
-                throw MidnightError.invalidResponse("`subscribe` frame missing `payload`.")
+            guard let payload = object["payload"] as? [String: Any] else {
+                throw MidnightError.invalidResponse("`subscribe` frame `payload` is missing or not an object.")
             }
-            let payloadData = try JSONSerialization.data(withJSONObject: payloadAny)
+            let payloadData = try JSONSerialization.data(withJSONObject: payload)
             let operation = try JSONDecoder().decode(GraphQLOperation.self, from: payloadData)
             return .subscribe(id: id, payload: operation)
         case "next":
             guard let id = object["id"] as? String else {
                 throw MidnightError.invalidResponse("`next` frame missing `id`.")
             }
-            guard let payloadAny = object["payload"] else {
-                throw MidnightError.invalidResponse("`next` frame missing `payload`.")
+            guard let payload = object["payload"] as? [String: Any] else {
+                throw MidnightError.invalidResponse("`next` frame `payload` is missing or not an object.")
             }
-            let payloadData = try JSONSerialization.data(withJSONObject: payloadAny)
+            let payloadData = try JSONSerialization.data(withJSONObject: payload)
             return .next(id: id, payload: payloadData)
         case "error":
             guard let id = object["id"] as? String else {
@@ -158,7 +162,11 @@ extension GraphQLTransportWSMessage {
 
     private static func decodePayload(_ raw: Any?) throws -> [String: GraphQLValue]? {
         guard let raw, !(raw is NSNull) else { return nil }
-        let data = try JSONSerialization.data(withJSONObject: raw)
+        // JSONSerialization stops the process on anything but an array or object.
+        guard let object = raw as? [String: Any] else {
+            throw MidnightError.invalidResponse("The frame's `payload` is not an object.")
+        }
+        let data = try JSONSerialization.data(withJSONObject: object)
         return try JSONDecoder().decode([String: GraphQLValue].self, from: data)
     }
 }

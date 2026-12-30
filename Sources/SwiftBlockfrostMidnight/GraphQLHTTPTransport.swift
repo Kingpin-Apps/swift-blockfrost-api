@@ -21,11 +21,20 @@ public struct URLSessionGraphQLHTTPTransport: GraphQLHTTPTransport {
     private let session: URLSession
     private let projectIdHeader: String
 
+    /// Creates a transport.
+    ///
+    /// - Parameters:
+    ///   - session: The session to use. `nil` uses one that keeps no cache and
+    ///     refuses a redirect to another scheme, host or port, so the project ID
+    ///     stays with the server it was meant for. Such a redirect throws
+    ///     ``MidnightError/httpStatus(code:body:)``. A session you pass in follows
+    ///     its own redirect rules.
+    ///   - projectIdHeader: The header that carries the project ID.
     public init(
-        session: URLSession = .shared,
+        session: URLSession? = nil,
         projectIdHeader: String = "Project_id"
     ) {
-        self.session = session
+        self.session = session ?? SameOriginRedirects.session
         self.projectIdHeader = projectIdHeader
     }
 

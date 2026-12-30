@@ -18,8 +18,8 @@ so the file's formatting and comments survive):
    schemas (ratios that upstream types as ``number`` would otherwise decode as
    ``Double``, and integers as ``Int``).
 4. Points free-form JSON that carries ledger numbers (``governance_description``,
-   the named ``cost_models`` map, datum ``json_value``) at ``ledger_json``,
-   overridden to ``LedgerJSON`` so numbers decode as exact ``Decimal``.
+   the named ``cost_models`` map, datum ``json_value``, transaction and asset
+   metadata, native scripts) at ``ledger_json``, overridden to ``LedgerJSON`` so numbers decode as exact ``Decimal``.
 5. Gives the raw Plutus cost-model maps a typed schema (``[String: [Int64]]``)
    instead of an untyped ``OpenAPIObjectContainer``, which stores numbers as
    ``Double``.
@@ -81,6 +81,7 @@ DECIMAL = "decimal"
 UINT64 = "uint64"
 COST_MODELS = "cost_models"
 JSON = "json"
+ANY_JSON = "any_json"
 
 PROTOCOL_RATIOS = [
     "a0",
@@ -128,8 +129,8 @@ GENESIS = ["components", "schemas", "genesis_content", "properties"]
 ERA_PARAMS = ["components", "schemas", "network-eras", "items", "properties", "parameters", "properties"]
 EVALUATE_UTXOS = ["paths", "/utils/txs/evaluate/utxos", "post", "requestBody"]
 
-# (path of YAML keys, kind). Each key is matched as the first descendant line
-# `key:` (or `- key:`) inside the previous key's block.
+# (path of YAML keys, kind). Each key is matched as the shallowest line `key:`
+# (or `- key:`) inside the previous key's block.
 TARGETS: list[tuple[list[str], str]] = (
     [(EPOCH_PARAMS + [name], DECIMAL) for name in PROTOCOL_RATIOS]
     + [(EPOCH_PARAMS + [name], UINT64) for name in PROTOCOL_INTEGERS]
@@ -162,6 +163,12 @@ TARGETS: list[tuple[list[str], str]] = (
         (["components", "schemas", "proposal", "properties", "governance_description"], JSON),
         (EPOCH_PARAMS + ["cost_models"], JSON),
         (["components", "schemas", "script_datum", "properties", "json_value"], JSON),
+        (["components", "schemas", "asset", "properties", "onchain_metadata"], JSON),
+        # Metadata and native scripts can be any JSON value, which upstream spells as an
+        # anyOf/oneOf of the kinds.
+        (["components", "schemas", "tx_content_metadata", "items", "properties", "json_metadata"], ANY_JSON),
+        (["components", "schemas", "tx_metadata_label_json", "items", "properties", "json_metadata"], ANY_JSON),
+        (["components", "schemas", "script_json", "properties", "json"], ANY_JSON),
     ]
 )
 
@@ -198,9 +205,10 @@ def block_end(lines: list[str], start: int) -> int:
 
 def find_key(lines: list[str], start: int, end: int, key: str) -> int:
     pattern = re.compile(r"^\s*(?:- )*" + re.escape(key) + r":(\s|$)")
-    for i in range(start, end):
-        if pattern.match(lines[i]):
-            return i
+    matches = [i for i in range(start, end) if pattern.match(lines[i])]
+    if matches:
+        # A direct child wins over a deeper key of the same name.
+        return min(matches, key=lambda i: (key_indent(lines[i]), i))
     raise SystemExit(f"exact-numbers: key {key!r} not found in lines {start + 1}-{end}")
 
 
@@ -317,6 +325,30 @@ def retarget_json(lines: list[str], path: list[str]) -> bool:
     return True
 
 
+def retarget_any_json(lines: list[str], path: list[str]) -> bool:
+    """An `anyOf`/`oneOf` with a free-form object branch -> `ledger_json`."""
+    line, end = locate(lines, path)
+    child_indent, children = child_lines(lines, line, end)
+    keys = {lines[i].strip().split(":", 1)[0]: i for i in children}
+    if "$ref" in keys:
+        if REF_PREFIX + "ledger_json" not in lines[keys["$ref"]]:
+            raise SystemExit(f"exact-numbers: {'.'.join(path)} already has another reference")
+        return False
+    choice = keys.get("anyOf", keys.get("oneOf"))
+    if choice is None:
+        raise SystemExit(f"exact-numbers: {'.'.join(path)} is not an anyOf or oneOf")
+    # The branches may sit at the same indent as the key.
+    choice_end = next((i for i in children if i > choice and not lines[i].lstrip().startswith("- ")), end)
+    if not any(lines[i].strip() == "additionalProperties: true" for i in range(choice, choice_end)):
+        raise SystemExit(f"exact-numbers: {'.'.join(path)} has no free-form object branch")
+    nullable = "nullable" in keys and lines[keys["nullable"]].strip().endswith("true")
+    drop = set(range(choice, choice_end)) | ({keys["nullable"]} if "nullable" in keys else set())
+    kept = [lines[i] for i in range(line + 1, end) if i not in drop]
+    name = "ledger_json" + ("_nullable" if nullable else "")
+    lines[line + 1 : end] = [" " * child_indent + f"$ref: '{REF_PREFIX}{name}'"] + kept
+    return True
+
+
 def type_cost_models(lines: list[str], path: list[str]) -> bool:
     line, end = locate(lines, path)
     child_indent, children = child_lines(lines, line, end)
@@ -349,6 +381,8 @@ def main() -> None:
             changed += type_cost_models(lines, path)
         elif kind == JSON:
             changed += retarget_json(lines, path)
+        elif kind == ANY_JSON:
+            changed += retarget_any_json(lines, path)
         else:
             changed += retarget_number(lines, path, kind)
 

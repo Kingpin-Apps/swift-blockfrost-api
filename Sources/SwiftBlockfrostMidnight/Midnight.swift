@@ -46,9 +46,9 @@ public struct Midnight: Sendable {
     ///     `projectId` is `nil`. Defaults to `"BLOCKFROST_MIDNIGHT_API_KEY"`.
     ///     Pass `nil` to disable env lookup.
     ///   - httpTransport: The transport used for queries and mutations.
-    ///     Defaults to ``URLSessionGraphQLHTTPTransport`` over `URLSession.shared`.
+    ///     Defaults to ``URLSessionGraphQLHTTPTransport``.
     ///   - subscriptionTransport: The transport used for subscriptions.
-    ///     Defaults to ``NIOWebSocketSubscriptionTransport`` with its own
+    ///     Defaults to ``NIOWebSocketSubscriptionTransport`` on NIO's shared
     ///     event loop group.
     /// - Throws: ``MidnightError/missingProjectId(_:)`` if no project ID can
     ///   be resolved.
@@ -129,9 +129,10 @@ public struct Midnight: Sendable {
     /// The default subscription transport opens a fresh WebSocket connection
     /// per subscription, performs the `graphql-transport-ws` handshake, and
     /// yields each `next` payload's `data` field decoded as `Response`. The
-    /// stream finishes when the server sends `complete`, throws when the
-    /// server sends `error` or the connection fails, and tears the connection
-    /// down cleanly when cancelled.
+    /// stream finishes only when the server sends `complete`. It throws when the
+    /// server sends `error`, or when the connection fails or closes before that.
+    /// Cancelling the task that reads the stream, or releasing the stream,
+    /// closes the connection.
     ///
     /// ```swift
     /// struct BlockFeed: Decodable, Sendable { let block: Block }
@@ -165,40 +166,10 @@ public struct Midnight: Sendable {
             projectId: projectId,
             operation: operation
         )
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    for try await payload in upstream {
-                        let envelope = try JSONDecoder().decode(
-                            GraphQLResponse<Response>.self,
-                            from: payload
-                        )
-                        if let errors = envelope.errors, !errors.isEmpty {
-                            continuation.finish(
-                                throwing: MidnightError.graphQLErrors(
-                                    errors: errors,
-                                    data: envelope.data != nil ? payload : nil
-                                )
-                            )
-                            return
-                        }
-                        guard let data = envelope.data else {
-                            continuation.finish(
-                                throwing: MidnightError.invalidResponse(
-                                    "Subscription `next` had neither `data` nor `errors`."
-                                )
-                            )
-                            return
-                        }
-                        continuation.yield(data)
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+        // Pull one payload per request, so unread results wait in the transport,
+        // which limits how many it holds.
+        let results = SubscriptionResults<Response>(upstream)
+        return AsyncThrowingStream { try await results.next() }
     }
 
     private func execute<Response: Decodable & Sendable>(
@@ -216,6 +187,7 @@ public struct Midnight: Sendable {
             to: network.indexerHTTPURL,
             projectId: projectId
         )
+        try checkJSONDepth(body)
         let envelope = try JSONDecoder().decode(
             GraphQLResponse<Response>.self,
             from: body
@@ -238,5 +210,39 @@ public struct Midnight: Sendable {
             )
         }
         return payload
+    }
+}
+
+/// Decodes a subscription's payloads one at a time, as the consumer asks for them.
+///
+/// `@unchecked Sendable`: only the stream that owns it calls ``next()``, and a
+/// stream has one consumer.
+private final class SubscriptionResults<Response: Decodable & Sendable>: @unchecked Sendable {
+    /// `nil` once the results ended. Releasing it closes the connection.
+    private var upstream: AsyncThrowingStream<Data, Error>.AsyncIterator?
+
+    init(_ stream: AsyncThrowingStream<Data, Error>) {
+        upstream = stream.makeAsyncIterator()
+    }
+
+    func next() async throws -> Response? {
+        guard var iterator = upstream else { return nil }
+        upstream = nil
+        guard let payload = try await iterator.next() else { return nil }
+        let result = try Self.decode(payload)
+        upstream = iterator
+        return result
+    }
+
+    private static func decode(_ payload: Data) throws -> Response {
+        try checkJSONDepth(payload)
+        let envelope = try JSONDecoder().decode(GraphQLResponse<Response>.self, from: payload)
+        if let errors = envelope.errors, !errors.isEmpty {
+            throw MidnightError.graphQLErrors(errors: errors, data: envelope.data != nil ? payload : nil)
+        }
+        guard let data = envelope.data else {
+            throw MidnightError.invalidResponse("Subscription `next` had neither `data` nor `errors`.")
+        }
+        return data
     }
 }

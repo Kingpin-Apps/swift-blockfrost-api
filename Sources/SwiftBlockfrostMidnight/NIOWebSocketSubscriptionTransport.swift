@@ -1,272 +1,281 @@
 import Foundation
 import NIOCore
-import NIOPosix
 import NIOHTTP1
-import NIOWebSocket
+import NIOPosix
 import NIOSSL
+import NIOWebSocket
 
 /// A ``GraphQLSubscriptionTransport`` backed by `swift-nio` + `swift-nio-ssl`.
 ///
 /// Each call to ``subscribe(url:projectId:operation:)`` opens a fresh
 /// WebSocket connection (we do not multiplex), performs the
 /// `graphql-transport-ws` handshake, sends the `subscribe`, and yields each
-/// `next` payload as it arrives. Cancelling the returned stream tears the
-/// connection down cleanly with a `complete` from the client side.
+/// `next` payload as it arrives.
+///
+/// The stream finishes normally only when the server sends `complete`. A refused
+/// upgrade throws ``MidnightError/httpStatus(code:body:)``. A lost connection, a
+/// close frame from the server, a handshake that takes too long or a message over
+/// the size limit throws ``MidnightError/webSocket(_:)``.
+///
+/// Cancelling the task that reads the stream, or releasing the stream, closes the
+/// connection, with a `complete` first if the operation had started.
+///
+/// When the consumer is slower than the server, the transport stops reading from
+/// the connection after 256 unread payloads or 1 MiB of them, and goes on as they
+/// are read. It does not answer pings while it is stopped, so a server may close
+/// the connection of a consumer that pauses for long.
 public final class NIOWebSocketSubscriptionTransport: GraphQLSubscriptionTransport {
-    private let eventLoopGroup: EventLoopGroup
-    private let ownsEventLoopGroup: Bool
+    let eventLoopGroup: EventLoopGroup
+    private let maximumMessageSize: Int
+    private let handshakeTimeout: TimeAmount
+    private let tlsConfiguration: TLSConfiguration
 
     /// Creates a new transport.
     ///
-    /// - Parameter eventLoopGroup: The NIO event loop group to use. When
-    ///   `nil` the transport creates and owns a `MultiThreadedEventLoopGroup`
-    ///   sized to one thread, which it will gracefully shut down on
-    ///   ``shutdown()``.
-    public init(eventLoopGroup: EventLoopGroup? = nil) {
-        if let eventLoopGroup {
-            self.eventLoopGroup = eventLoopGroup
-            self.ownsEventLoopGroup = false
-        } else {
-            self.eventLoopGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-            self.ownsEventLoopGroup = true
-        }
+    /// - Parameters:
+    ///   - eventLoopGroup: The NIO event loop group to use. `nil` uses NIO's
+    ///     shared group, which lives as long as the process. A group you pass in
+    ///     stays yours to shut down.
+    ///   - maximumMessageSize: The largest message to accept, in bytes, whether it
+    ///     arrives in one frame or several. A larger one ends the stream with an
+    ///     error. Defaults to 16 MiB.
+    ///   - handshakeTimeout: How long the server may take, once connected, to
+    ///     finish TLS, the WebSocket upgrade and `connection_ack`. Defaults to 30
+    ///     seconds.
+    public convenience init(
+        eventLoopGroup: EventLoopGroup? = nil,
+        maximumMessageSize: Int = 16 * 1024 * 1024,
+        handshakeTimeout: TimeAmount = .seconds(30)
+    ) {
+        self.init(
+            eventLoopGroup: eventLoopGroup,
+            maximumMessageSize: maximumMessageSize,
+            handshakeTimeout: handshakeTimeout,
+            tlsConfiguration: .makeClientConfiguration()
+        )
     }
 
-    /// Synchronously shuts down the owned event loop group, if any.
-    ///
-    /// Safe to call multiple times — calls beyond the first are no-ops on a
-    /// non-owned group.
-    public func shutdown() throws {
-        if ownsEventLoopGroup {
-            try eventLoopGroup.syncShutdownGracefully()
-        }
+    /// Lets tests trust their own certificate.
+    init(
+        eventLoopGroup: EventLoopGroup? = nil,
+        maximumMessageSize: Int = 16 * 1024 * 1024,
+        handshakeTimeout: TimeAmount = .seconds(30),
+        tlsConfiguration: TLSConfiguration
+    ) {
+        self.eventLoopGroup = eventLoopGroup ?? MultiThreadedEventLoopGroup.singleton
+        // NIO's frame decoder takes at most UInt32.max and needs room for a frame.
+        self.maximumMessageSize = min(max(maximumMessageSize, 1), Int(Int32.max))
+        self.handshakeTimeout = handshakeTimeout
+        self.tlsConfiguration = tlsConfiguration
     }
+
+    /// Does nothing. The transport no longer owns an event loop group, so there is
+    /// nothing to shut down. It is kept so existing callers still compile.
+    public func shutdown() throws {}
 
     public func subscribe(
         url: URL,
         projectId: String,
         operation: GraphQLOperation
     ) -> AsyncThrowingStream<Data, Error> {
-        AsyncThrowingStream { continuation in
-            let session = WebSocketSubscriptionSession(
-                eventLoopGroup: eventLoopGroup,
-                url: url,
-                projectId: projectId,
-                operation: operation,
-                continuation: continuation
-            )
-            continuation.onTermination = { _ in
-                session.close()
-            }
-            session.start()
-        }
+        let session = SubscriptionSession(
+            url: url,
+            projectId: projectId,
+            operation: operation,
+            maximumMessageSize: maximumMessageSize,
+            handshakeTimeout: handshakeTimeout
+        )
+        session.start(on: eventLoopGroup, tlsConfiguration: tlsConfiguration)
+        let consumer = SubscriptionConsumer(session: session)
+        return AsyncThrowingStream { try await consumer.next() }
     }
+}
+
+/// The stream's hold on a subscription. When the stream is released, so is this,
+/// which ends the subscription.
+private final class SubscriptionConsumer: Sendable {
+    private let session: SubscriptionSession
+
+    init(session: SubscriptionSession) { self.session = session }
+    deinit { session.cancel() }
+
+    func next() async throws -> Data? { try await session.payloads.next() }
 }
 
 /// One subscription run: one connection, one operation, one stream.
 ///
-/// This type owns the `Channel` for its lifetime and feeds data into a stream
-/// continuation. It is not reusable.
-private final class WebSocketSubscriptionSession: @unchecked Sendable {
-    private let eventLoopGroup: EventLoopGroup
+/// The protocol state lives in the channel handlers, on the event loop. The
+/// session only connects them, the consumer and the channel.
+private final class SubscriptionSession: Sendable {
+    let payloads = PayloadQueue()
+
     private let url: URL
     private let projectId: String
     private let operation: GraphQLOperation
-    private let continuation: AsyncThrowingStream<Data, Error>.Continuation
-    private let operationId: String
-    private let lock = LockingBox()
-    private var channel: Channel?
-    private var closed = false
+    private let maximumMessageSize: Int
+    private let handshakeTimeout: TimeAmount
 
     init(
-        eventLoopGroup: EventLoopGroup,
         url: URL,
         projectId: String,
         operation: GraphQLOperation,
-        continuation: AsyncThrowingStream<Data, Error>.Continuation
+        maximumMessageSize: Int,
+        handshakeTimeout: TimeAmount
     ) {
-        self.eventLoopGroup = eventLoopGroup
         self.url = url
         self.projectId = projectId
         self.operation = operation
-        self.continuation = continuation
-        self.operationId = UUID().uuidString
+        self.maximumMessageSize = maximumMessageSize
+        self.handshakeTimeout = handshakeTimeout
     }
 
-    func start() {
-        guard let host = url.host else {
-            finish(throwing: MidnightError.invalidResponse("WebSocket URL has no host: \(url)"))
-            return
+    /// Ends the subscription because nobody reads it any more.
+    func cancel() { payloads.cancel() }
+
+    func start(on group: EventLoopGroup, tlsConfiguration: TLSConfiguration) {
+        guard let host = url.host, !host.isEmpty else {
+            return payloads.finish(throwing: MidnightError.invalidResponse("WebSocket URL has no host: \(url)"))
         }
         let useTLS: Bool
-        let port: Int
         switch url.scheme?.lowercased() {
-        case "wss":
-            useTLS = true
-            port = url.port ?? 443
-        case "ws":
-            useTLS = false
-            port = url.port ?? 80
+        case "wss": useTLS = true
+        case "ws": useTLS = false
         default:
-            finish(throwing: MidnightError.invalidResponse(
+            return payloads.finish(throwing: MidnightError.invalidResponse(
                 "Unsupported WebSocket scheme: \(url.scheme ?? "nil")"
             ))
+        }
+        let port = url.port ?? (useTLS ? 443 : 80)
+
+        ClientBootstrap(group: group)
+            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try self.configure(channel, host: host, tls: useTLS ? tlsConfiguration : nil)
+                }
+            }
+            .connect(host: host, port: port)
+            .whenComplete { result in
+                switch result {
+                case .success(let channel): self.connected(channel, host: host, port: port)
+                case .failure(let error):
+                    self.payloads.finish(throwing: MidnightError.webSocket("Connect failed: \(error)"))
+                }
+            }
+    }
+
+    /// Builds the pipeline. TLS goes in first, next to the socket.
+    private func configure(_ channel: Channel, host: String, tls: TLSConfiguration?) throws {
+        let pipeline = channel.pipeline.syncOperations
+        if let tls {
+            try pipeline.addHandler(
+                NIOSSLClientHandler(context: NIOSSLContext(configuration: tls), serverHostname: host)
+            )
+        }
+
+        let payloads = payloads
+        let upgradeFailure = UpgradeFailureHandler(payloads: payloads)
+        let messages = SubscriptionHandler(
+            projectId: projectId,
+            operation: operation,
+            maximumMessageSize: maximumMessageSize,
+            payloads: payloads
+        )
+        let boundFailure = NIOLoopBound(upgradeFailure, eventLoop: channel.eventLoop)
+        let boundMessages = NIOLoopBound(messages, eventLoop: channel.eventLoop)
+        let upgrader = NIOWebSocketClientUpgrader(
+            requestKey: Self.randomRequestKey(),
+            maxFrameSize: maximumMessageSize,
+            // NIO's own error handler would close the connection before the
+            // error reached the stream.
+            automaticErrorHandling: false,
+            upgradePipelineHandler: { channel, _ in
+                do {
+                    try channel.pipeline.syncOperations.addHandler(boundMessages.value)
+                } catch {
+                    return channel.eventLoop.makeFailedFuture(error)
+                }
+                return channel.pipeline.syncOperations.removeHandler(boundFailure.value)
+            }
+        )
+        try pipeline.addHTTPClientHandlers(
+            leftOverBytesStrategy: .forwardBytes,
+            withClientUpgrade: (upgraders: [upgrader], completionHandler: { _ in })
+        )
+        try pipeline.addHandler(upgradeFailure)
+    }
+
+    /// Asks for the upgrade, unless the consumer has gone in the meantime.
+    private func connected(_ channel: Channel, host: String, port: Int) {
+        guard payloads.attach(channel) else {
+            channel.close(promise: nil)
             return
         }
 
-        let path: String = {
-            let raw = url.path.isEmpty ? "/" : url.path
-            if let query = url.query, !query.isEmpty { return "\(raw)?\(query)" }
-            return raw
-        }()
-
-        let messageHandler = WebSocketMessageHandler(
-            projectId: projectId,
-            operation: operation,
-            operationId: operationId,
-            onPayload: { [weak self] data in self?.continuation.yield(data) },
-            onComplete: { [weak self] in self?.finish() },
-            onError: { [weak self] error in self?.finish(throwing: error) }
-        )
-
-        let upgrader = NIOWebSocketClientUpgrader(
-            requestKey: Self.randomRequestKey(),
-            upgradePipelineHandler: { channel, _ in
-                channel.pipeline.addHandler(messageHandler)
-            }
-        )
-
-        let extraHTTPHeaders = HTTPHeaders([
-            ("Sec-WebSocket-Protocol", "graphql-transport-ws")
-        ])
-
-        let bootstrap = ClientBootstrap(group: eventLoopGroup)
-            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .channelInitializer { channel in
-                let upgradeConfig: NIOHTTPClientUpgradeConfiguration = (
-                    upgraders: [upgrader],
-                    completionHandler: { _ in
-                        // The upgrade handler removes itself from the pipeline.
-                    }
-                )
-
-                let configureHTTP = channel.pipeline.addHTTPClientHandlers(
-                    leftOverBytesStrategy: .forwardBytes,
-                    withClientUpgrade: upgradeConfig
-                )
-
-                if useTLS {
-                    do {
-                        let tlsConfiguration = TLSConfiguration.makeClientConfiguration()
-                        let sslContext = try NIOSSLContext(configuration: tlsConfiguration)
-                        let tlsHandler = try NIOSSLClientHandler(
-                            context: sslContext,
-                            serverHostname: host
-                        )
-                        return channel.pipeline.addHandler(tlsHandler).flatMap {
-                            configureHTTP
-                        }
-                    } catch {
-                        return channel.eventLoop.makeFailedFuture(error)
-                    }
-                } else {
-                    return configureHTTP
-                }
-            }
-
-        let connectFuture = bootstrap.connect(host: host, port: port)
-        connectFuture.whenSuccess { channel in
-            self.lock.withLock { self.channel = channel }
-            // Send the HTTP upgrade request. NIOHTTPClientUpgradeHandler
-            // observes responses and fires the upgrader on 101 Switching
-            // Protocols.
-            var head = HTTPRequestHead(
-                version: .http1_1,
-                method: .GET,
-                uri: path
-            )
-            var headers = HTTPHeaders()
-            headers.add(name: "Host", value: "\(host):\(port)")
-            for (name, value) in extraHTTPHeaders {
-                headers.add(name: name, value: value)
-            }
-            head.headers = headers
-            channel.writeAndFlush(HTTPClientRequestPart.head(head), promise: nil)
-            channel.writeAndFlush(HTTPClientRequestPart.end(nil), promise: nil)
-
-            channel.closeFuture.whenComplete { _ in
-                self.finish()
-            }
+        let payloads = payloads
+        let deadline = channel.eventLoop.scheduleTask(in: handshakeTimeout) {
+            guard !payloads.isAcknowledged else { return }
+            payloads.finish(throwing: MidnightError.webSocket("The server did not finish the handshake in time."))
         }
-        connectFuture.whenFailure { error in
-            self.finish(throwing: MidnightError.webSocket("Connect failed: \(error)"))
+        channel.closeFuture.whenComplete { _ in
+            deadline.cancel()
+            // Only `complete` ends a subscription normally. This does nothing if
+            // the stream has ended already.
+            payloads.finish(throwing: MidnightError.webSocket(
+                "The connection closed before the subscription completed."
+            ))
         }
+
+        var head = HTTPRequestHead(version: .http1_1, method: .GET, uri: requestTarget)
+        head.headers.add(name: "Host", value: "\(host):\(port)")
+        head.headers.add(name: "Sec-WebSocket-Protocol", value: "graphql-transport-ws")
+        channel.write(HTTPClientRequestPart.head(head), promise: nil)
+        channel.writeAndFlush(HTTPClientRequestPart.end(nil), promise: nil)
     }
 
-    func close() {
-        let channelToClose: Channel? = lock.withLock { () -> Channel? in
-            guard !closed else { return nil }
-            closed = true
-            return channel
-        }
-        guard let channelToClose else { return }
-
-        // Try to send a `complete` frame so the server tears the operation down cleanly.
-        if channelToClose.isActive {
-            do {
-                let completeData = try GraphQLTransportWSMessage.complete(id: operationId).encode()
-                let buffer = channelToClose.allocator.buffer(bytes: completeData)
-                let frame = WebSocketFrame(fin: true, opcode: .text, data: buffer)
-                channelToClose.writeAndFlush(frame, promise: nil)
-            } catch {
-                // Best-effort; we're tearing down anyway.
-            }
-        }
-        channelToClose.close(promise: nil)
-    }
-
-    private func finish(throwing error: Error? = nil) {
-        let shouldFinish: Bool = lock.withLock {
-            guard !closed else { return false }
-            closed = true
-            return true
-        }
-        guard shouldFinish else { return }
-        if let error {
-            continuation.finish(throwing: error)
-        } else {
-            continuation.finish()
-        }
-        let storedChannel: Channel? = lock.withLock { () -> Channel? in self.channel }
-        if let storedChannel {
-            storedChannel.close(promise: nil)
-        }
+    private var requestTarget: String {
+        let path = url.path.isEmpty ? "/" : url.path
+        guard let query = url.query, !query.isEmpty else { return path }
+        return "\(path)?\(query)"
     }
 
     private static func randomRequestKey() -> String {
-        var bytes = [UInt8](repeating: 0, count: 16)
-        for i in 0..<bytes.count {
-            bytes[i] = UInt8.random(in: 0...255)
-        }
-        return Data(bytes).base64EncodedString()
+        Data((0..<16).map { _ in UInt8.random(in: .min ... .max) }).base64EncodedString()
     }
 }
 
-/// Per-connection ChannelHandler. Drives the graphql-transport-ws state
-/// machine on top of WebSocket frames.
-private final class WebSocketMessageHandler: ChannelInboundHandler, @unchecked Sendable {
+/// Reports a server that answers the upgrade request with anything but an upgrade.
+/// It leaves the pipeline once the upgrade is done.
+private final class UpgradeFailureHandler: ChannelInboundHandler, RemovableChannelHandler {
+    typealias InboundIn = HTTPClientResponsePart
+
+    private let payloads: PayloadQueue
+
+    init(payloads: PayloadQueue) { self.payloads = payloads }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard case .head(let head) = unwrapInboundIn(data) else { return }
+        payloads.finish(throwing: MidnightError.httpStatus(code: Int(head.status.code), body: Data()))
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        payloads.finish(throwing: MidnightError.webSocket(String(describing: error)))
+    }
+}
+
+/// What ``PayloadQueue`` asks of ``SubscriptionHandler``, sent down the pipeline.
+private enum SubscriptionRequest: Sendable {
+    /// Tell the server the operation is over, if it had started.
+    case end
+    /// Read from the connection again.
+    case resumeReading
+}
+
+/// Drives the `graphql-transport-ws` state machine on top of WebSocket frames.
+private final class SubscriptionHandler: ChannelDuplexHandler {
     typealias InboundIn = WebSocketFrame
+    typealias OutboundIn = WebSocketFrame
     typealias OutboundOut = WebSocketFrame
-
-    private let projectId: String
-    private let operation: GraphQLOperation
-    private let operationId: String
-    private let onPayload: @Sendable (Data) -> Void
-    private let onComplete: @Sendable () -> Void
-    private let onError: @Sendable (Error) -> Void
-
-    private var state: State = .awaitingAck
-    private var fragmentBuffer = ByteBuffer()
 
     private enum State {
         case awaitingAck
@@ -274,183 +283,288 @@ private final class WebSocketMessageHandler: ChannelInboundHandler, @unchecked S
         case finished
     }
 
-    init(
-        projectId: String,
-        operation: GraphQLOperation,
-        operationId: String,
-        onPayload: @Sendable @escaping (Data) -> Void,
-        onComplete: @Sendable @escaping () -> Void,
-        onError: @Sendable @escaping (Error) -> Void
-    ) {
+    private let projectId: String
+    private let operation: GraphQLOperation
+    private let operationId = UUID().uuidString
+    private let maximumMessageSize: Int
+    private let payloads: PayloadQueue
+
+    private var state: State = .awaitingAck
+    /// The message received so far, while its last fragment is still to come.
+    private var fragments: ByteBuffer?
+    private var isPaused = false
+    private var readIsPending = false
+
+    init(projectId: String, operation: GraphQLOperation, maximumMessageSize: Int, payloads: PayloadQueue) {
         self.projectId = projectId
         self.operation = operation
-        self.operationId = operationId
-        self.onPayload = onPayload
-        self.onComplete = onComplete
-        self.onError = onError
+        self.maximumMessageSize = maximumMessageSize
+        self.payloads = payloads
     }
+
+    // MARK: Channel events
 
     func handlerAdded(context: ChannelHandlerContext) {
-        // The upgrade has already happened by the time this handler is in the
-        // pipeline (we're added by upgradePipelineHandler). Send connection_init.
-        sendConnectionInit(context: context)
-    }
-
-    func channelInactive(context: ChannelHandlerContext) {
-        if state != .finished {
-            state = .finished
-            onComplete()
-        }
-        context.fireChannelInactive()
+        // This handler is added once the upgrade is done.
+        send(.connectionInit(payload: ["Project_id": .string(projectId)]), context: context)
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        guard state != .finished else { return }
-        state = .finished
-        onError(MidnightError.webSocket(String(describing: error)))
-        context.close(promise: nil)
+        fail(error as? MidnightError ?? .webSocket(String(describing: error)))
+    }
+
+    func read(context: ChannelHandlerContext) {
+        if isPaused {
+            readIsPending = true
+        } else {
+            context.read()
+        }
+    }
+
+    func triggerUserOutboundEvent(context: ChannelHandlerContext, event: Any, promise: EventLoopPromise<Void>?) {
+        switch event as? SubscriptionRequest {
+        case .end:
+            if state == .subscribed {
+                send(.complete(id: operationId), context: context)
+            }
+            state = .finished
+            promise?.succeed(())
+        case .resumeReading:
+            isPaused = false
+            if readIsPending {
+                readIsPending = false
+                context.read()
+            }
+            promise?.succeed(())
+        case nil:
+            context.triggerUserOutboundEvent(event, promise: promise)
+        }
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        let frame = self.unwrapInboundIn(data)
+        guard state != .finished else { return }
+        let frame = unwrapInboundIn(data)
         switch frame.opcode {
         case .connectionClose:
-            handleClose(context: context, frame: frame)
+            receiveClose(frame)
         case .ping:
-            sendPong(context: context, frame: frame)
+            send(.pong, frame.unmaskedData, context: context)
         case .text, .binary, .continuation:
-            handleData(context: context, frame: frame)
-        case .pong:
-            break  // ignore
+            receiveData(frame, context: context)
         default:
             break
         }
     }
 
-    private func handleClose(context: ChannelHandlerContext, frame: WebSocketFrame) {
-        guard state != .finished else { return }
-        state = .finished
+    // MARK: Receiving
+
+    private func receiveClose(_ frame: WebSocketFrame) {
         var data = frame.unmaskedData
-        let closeDataLength = data.readableBytes
-        if closeDataLength == 0 {
-            onComplete()
-        } else if let _ = data.readInteger(as: UInt16.self) {
-            let reason = data.readString(length: data.readableBytes) ?? ""
-            if reason.isEmpty {
-                onComplete()
-            } else {
-                onError(MidnightError.webSocket("Server closed: \(reason)"))
-            }
-        } else {
-            onComplete()
-        }
-        context.close(promise: nil)
+        let code = data.readInteger(as: UInt16.self).map(String.init) ?? "none"
+        let reason = data.readString(length: data.readableBytes) ?? ""
+        fail(.webSocket("The server closed the connection (code \(code))\(reason.isEmpty ? "." : ": \(reason)")"))
     }
 
-    private func sendPong(context: ChannelHandlerContext, frame: WebSocketFrame) {
-        let pong = WebSocketFrame(fin: true, opcode: .pong, data: frame.unmaskedData)
-        context.writeAndFlush(self.wrapOutboundOut(pong), promise: nil)
-    }
-
-    private func handleData(context: ChannelHandlerContext, frame: WebSocketFrame) {
-        var unmasked = frame.unmaskedData
-        if frame.opcode == .continuation {
-            fragmentBuffer.writeBuffer(&unmasked)
-        } else {
-            fragmentBuffer = unmasked
+    private func receiveData(_ frame: WebSocketFrame, context: ChannelHandlerContext) {
+        guard (frame.opcode == .continuation) == (fragments != nil) else {
+            return fail(.webSocket("The server sent message fragments out of order."))
         }
-        guard frame.fin else { return }
-        let bytes = fragmentBuffer.readableBytesView
-        let messageData = Data(bytes)
-        fragmentBuffer.clear()
+        var data = frame.unmaskedData
+        var message = fragments ?? ByteBuffer()
+        fragments = nil
+        guard data.readableBytes <= maximumMessageSize - message.readableBytes else {
+            return fail(.webSocket("The server sent a message over \(maximumMessageSize) bytes."))
+        }
+        message.writeBuffer(&data)
+        guard frame.fin else {
+            fragments = message
+            return
+        }
         do {
-            let message = try GraphQLTransportWSMessage.decode(messageData)
-            handleMessage(context: context, message: message)
+            receive(try GraphQLTransportWSMessage.decode(Data(message.readableBytesView)), context: context)
         } catch {
             errorCaught(context: context, error: error)
         }
     }
 
-    private func handleMessage(context: ChannelHandlerContext, message: GraphQLTransportWSMessage) {
+    private func receive(_ message: GraphQLTransportWSMessage, context: ChannelHandlerContext) {
         switch (state, message) {
+        case (_, .ping):
+            send(.pong(payload: nil), context: context)
         case (.awaitingAck, .connectionAck):
             state = .subscribed
-            sendSubscribe(context: context)
-        case (.awaitingAck, .ping):
-            sendTransportPong(context: context)
+            payloads.acknowledge()
+            send(.subscribe(id: operationId, payload: operation), context: context)
         case (.subscribed, .next(let id, let payload)) where id == operationId:
-            onPayload(payload)
+            isPaused = !payloads.append(payload)
         case (.subscribed, .complete(let id)) where id == operationId:
             state = .finished
-            onComplete()
-            context.close(promise: nil)
+            payloads.finish()
         case (.subscribed, .error(let id, let errors)) where id == operationId:
-            state = .finished
-            onError(MidnightError.graphQLErrors(errors: errors, data: nil))
-            context.close(promise: nil)
-        case (_, .ping):
-            sendTransportPong(context: context)
-        case (_, .pong):
-            break
+            fail(.graphQLErrors(errors: errors, data: nil))
         default:
-            // Stray messages for other operation ids — ignore.
+            // Pongs, and stray messages for other operation ids.
             break
         }
     }
 
-    private func sendConnectionInit(context: ChannelHandlerContext) {
-        let payload: [String: GraphQLValue] = ["Project_id": .string(projectId)]
-        sendText(context: context, message: .connectionInit(payload: payload))
+    private func fail(_ error: MidnightError) {
+        guard state != .finished else { return }
+        state = .finished
+        payloads.finish(throwing: error)
     }
 
-    private func sendSubscribe(context: ChannelHandlerContext) {
-        sendText(context: context, message: .subscribe(id: operationId, payload: operation))
-    }
+    // MARK: Sending
 
-    private func sendTransportPong(context: ChannelHandlerContext) {
-        sendText(context: context, message: .pong(payload: nil))
-    }
-
-    private func sendText(context: ChannelHandlerContext, message: GraphQLTransportWSMessage) {
+    private func send(_ message: GraphQLTransportWSMessage, context: ChannelHandlerContext) {
         do {
-            let data = try message.encode()
-            var buffer = context.channel.allocator.buffer(capacity: data.count)
-            buffer.writeBytes(data)
-            // Client frames must be masked per RFC 6455.
-            let frame = WebSocketFrame(
-                fin: true,
-                opcode: .text,
-                maskKey: WebSocketMaskingKey.random(),
-                data: buffer
-            )
-            context.writeAndFlush(self.wrapOutboundOut(frame), promise: nil)
+            send(.text, ByteBuffer(bytes: try message.encode()), context: context)
         } catch {
             errorCaught(context: context, error: error)
         }
+    }
+
+    /// Every frame goes out through here. RFC 6455 requires a client to mask them all.
+    private func send(_ opcode: WebSocketOpcode, _ data: ByteBuffer, context: ChannelHandlerContext) {
+        let frame = WebSocketFrame(fin: true, opcode: opcode, maskKey: .random(), data: data)
+        context.writeAndFlush(wrapOutboundOut(frame), promise: nil)
     }
 }
 
-/// Tiny `NSLock`-backed helper exposing a `withLock { … }` method on every
-/// platform we target, including Linux's swift-corelibs-foundation where
-/// `NSLock.withLock(_:)` isn't always available.
-private final class LockingBox: @unchecked Sendable {
-    private let nsLock = NSLock()
+/// The payloads the consumer has not read yet, and how the subscription ended.
+///
+/// It links the event loop, which appends, with the consumer's task, which reads.
+/// `@unchecked Sendable`: `lock` guards every stored property.
+private final class PayloadQueue: @unchecked Sendable {
+    private static let maximumCount = 256
+    private static let maximumBytes = 1024 * 1024
 
-    func withLock<T>(_ body: () throws -> T) rethrows -> T {
-        nsLock.lock()
-        defer { nsLock.unlock() }
-        return try body()
+    private enum End {
+        case completed
+        case failed(Error)
+    }
+
+    private let lock = NSLock()
+    private var payloads = CircularBuffer<Data>()
+    private var byteCount = 0
+    private var waiters: [CheckedContinuation<Data?, Error>] = []
+    private var end: End?
+    private var isPaused = false
+    private var acknowledged = false
+    private var channel: Channel?
+
+    // MARK: Event loop side
+
+    /// Remembers the connection. Returns `false` if the subscription is over already.
+    func attach(_ channel: Channel) -> Bool {
+        locked {
+            guard end == nil else { return false }
+            self.channel = channel
+            return true
+        }
+    }
+
+    /// Whether the server has accepted the connection.
+    var isAcknowledged: Bool { locked { acknowledged } }
+
+    func acknowledge() { locked { acknowledged = true } }
+
+    /// Hands over a payload. Returns `false` when the event loop should stop reading.
+    func append(_ payload: Data) -> Bool {
+        let (waiter, mayContinue) = locked { () -> (CheckedContinuation<Data?, Error>?, Bool) in
+            guard end == nil else { return (nil, true) }
+            if !waiters.isEmpty { return (waiters.removeFirst(), true) }
+            payloads.append(payload)
+            byteCount += payload.count
+            if payloads.count >= Self.maximumCount || byteCount >= Self.maximumBytes { isPaused = true }
+            return (nil, !isPaused)
+        }
+        waiter?.resume(returning: payload)
+        return mayContinue
+    }
+
+    /// Ends the subscription, unless it has ended already, and closes the
+    /// connection. The consumer still gets the payloads that arrived before.
+    func finish(throwing error: Error? = nil) {
+        end(error.map(End.failed) ?? .completed, discardingPayloads: false)
+    }
+
+    // MARK: Consumer side
+
+    /// The next payload, or `nil` at the end.
+    func next() async throws -> Data? {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let (result, resume) = locked { () -> (Result<Data?, Error>?, Channel?) in
+                    if let payload = payloads.popFirst() {
+                        byteCount -= payload.count
+                        guard isPaused, end == nil,
+                              payloads.count <= Self.maximumCount / 2, byteCount <= Self.maximumBytes / 2
+                        else { return (.success(payload), nil) }
+                        isPaused = false
+                        return (.success(payload), channel)
+                    }
+                    switch end {
+                    case .failed(let error):
+                        end = .completed  // Report the error once.
+                        return (.failure(error), nil)
+                    case .completed:
+                        return (.success(nil), nil)
+                    case nil:
+                        waiters.append(continuation)
+                        return (nil, nil)
+                    }
+                }
+                resume?.triggerUserOutboundEvent(SubscriptionRequest.resumeReading, promise: nil)
+                if let result { continuation.resume(with: result) }
+            }
+        } onCancel: {
+            cancel()
+        }
+    }
+
+    /// Ends the subscription because the consumer is gone.
+    func cancel() { end(.completed, discardingPayloads: true) }
+
+    // MARK: -
+
+    private func end(_ newEnd: End, discardingPayloads: Bool) {
+        let (waiting, channel) = locked { () -> ([CheckedContinuation<Data?, Error>], Channel?) in
+            if discardingPayloads {
+                payloads.removeAll()
+                byteCount = 0
+            }
+            guard end == nil else { return ([], nil) }
+            defer {
+                waiters = []
+                self.channel = nil
+            }
+            // The first waiter gets the error, if there is one.
+            end = waiters.isEmpty ? newEnd : .completed
+            return (waiters, self.channel)
+        }
+        if let first = waiting.first {
+            switch newEnd {
+            case .completed: first.resume(returning: nil)
+            case .failed(let error): first.resume(throwing: error)
+            }
+            for waiter in waiting.dropFirst() { waiter.resume(returning: nil) }
+        }
+        if let channel {
+            channel.triggerUserOutboundEvent(SubscriptionRequest.end, promise: nil)
+            channel.close(promise: nil)
+        }
+    }
+
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
     }
 }
 
 extension WebSocketMaskingKey {
     static func random() -> WebSocketMaskingKey {
-        let bytes: [UInt8] = [
-            UInt8.random(in: 0...255),
-            UInt8.random(in: 0...255),
-            UInt8.random(in: 0...255),
-            UInt8.random(in: 0...255)
-        ]
-        return WebSocketMaskingKey(bytes)!
+        WebSocketMaskingKey((0..<4).map { _ in UInt8.random(in: .min ... .max) })!
     }
 }
